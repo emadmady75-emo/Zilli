@@ -1,0 +1,38 @@
+.logo {
+  --zilli-face: #211e2e;
+  --zilli-shadow: #6551ba;
+  --zilli-rear: #aea2e5;
+  --zilli-plate: #f3f0ff;
+  --zilli-edge: #ded7f1;
+  --zilli-glow: #30215f1c;
+  display: block;
+  flex: none;
+  aspect-ratio: 1;
+  background: var(--zilli-plate);
+  border: 1px solid var(--zilli-edge);
+}
+
+:global(.dark) .logo {
+  --zilli-face: #dad4ff;
+  --zilli-shadow: #8b73ff;
+  --zilli-rear: #5037ba;
+  --zilli-plate: #100d1a;
+  --zilli-edge: #342952;
+  --zilli-glow: #5e43c43b;
+}
+
+.header {
+  inline-size: 42px;
+  border-radius: 12px;
+}
+
+.hero {
+  inline-size: clamp(84px, 13vw, 160px);
+  border-radius: 23%;
+  box-shadow: 0 14px 42px var(--zilli-glow);
+}
+
+.onboarding {
+  inline-size: 34px;
+  border-radius: 9px;
+}

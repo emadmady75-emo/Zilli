@@ -1,0 +1,43 @@
+.field {
+  display: grid;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+/* The invisible mirror counts wrapped lines and trailing newlines without measuring layout in JS. */
+.field::after,
+.field textarea {
+  grid-area: 1 / 1;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  min-inline-size: 0;
+  min-block-size: 46px;
+  max-block-size: calc(6lh + 22px);
+}
+
+.field::after {
+  content: attr(data-value) ' ' / '';
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.field textarea {
+  inline-size: 100%;
+  block-size: 100%;
+  resize: none;
+  overflow-y: auto;
+  background: var(--solid);
+  color: var(--ink);
+  border-radius: 20px;
+  -webkit-tap-highlight-color: transparent;
+}
+.field textarea::placeholder { color: var(--muted); }
+.field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.field textarea:disabled { opacity: .55; }
+:global(.attachment-pick):has(+ .field), .field + :global(.send) { align-self: end; }

@@ -1,0 +1,19 @@
+[data-personality-controls] {
+  display: grid; gap: 9px; padding: 12px; min-inline-size: 0;
+  border: 1px solid var(--border); background: var(--card); border-radius: 14px;
+}
+[data-personality-controls] legend { padding-inline: 5px; color: var(--ink); }
+[data-personality-controls] :is(.tuner-label,.tuner-ends) { display: flex; justify-content: space-between; gap: 8px; }
+[data-personality-controls] .tuner-label > span { color: var(--accent); font-variant-numeric: tabular-nums; }
+[data-personality-controls] .tuner-ends { color: var(--muted); font-size: .76rem; }
+[data-personality-controls] input[type=range] {
+  display: block; min-height: 28px; padding: 0; margin: 0; border: 0;
+  background: transparent; accent-color: var(--accent);
+}
+[data-personality-controls] .tuner-motion {
+  display: flex; align-items: center; gap: 9px; margin-block-start: 3px; min-height: 44px;
+}
+[data-personality-controls] input[type=checkbox] {
+  inline-size: 18px; block-size: 18px; min-height: 0; flex: none;
+  margin: 0; padding: 0; accent-color: var(--accent);
+}

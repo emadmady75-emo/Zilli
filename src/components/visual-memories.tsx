@@ -1,0 +1,94 @@
+'use client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Pin } from 'lucide-react';
+import { visualMime, type VisualMemoryCard } from '@/lib/memory/visual';
+import type { Attachment } from '@/lib/attachments/types';
+import { MessageAttachments } from './chat-attachments';
+
+type Language='ar'|'en';
+const endpoint='/api/memory/pin';
+const copy={
+  ar:{heading:'ذاكرة البصريات',empty:'لما تثبّت صورة أو PDF، ملخّصه هيظهر هنا.',pin:'ثبّت في الذاكرة',pinned:'مثبّت',busy:'لحظة…',remove:'فك التثبيت',failed:'ما قدرناش نحدّث الذاكرة البصرية. جرّب تاني.',retry:'جرّب تاني',limit:'الذاكرة البصرية فيها ١٠٠ عنصر. فك تثبيت عنصر الأول.',unsafe:'ما قدرناش نعمل ملخّص آمن للملف ده.',notice:'التثبيت يرسل الملف لـ Gemini ويحتفظ بملخّص للرجوع إليه، مش بكل تفاصيله.'},
+  en:{heading:'Visual Memories',empty:'Pin an image or PDF to see its summary here.',pin:'Pin to Memory',pinned:'Pinned',busy:'Working…',remove:'Unpin',failed:'Couldn’t update visual memory. Try again.',retry:'Retry',limit:'Visual memory holds up to 100 items. Unpin one first.',unsafe:'A safe summary wasn’t available for this file.',notice:'Pinning sends the file to Gemini and saves a summary for later, not every detail.'},
+};
+
+export function useVisualMemories() {
+  const [pins,setPins]=useState<VisualMemoryCard[]>([]);
+  const [busy,setBusy]=useState<string>();
+  const [error,setError]=useState<'failed'|'unsafe'|'limit'>();
+  const [loaded,setLoaded]=useState(false);
+  const operation=useRef<AbortController|null>(null);
+  const cancel=useCallback(()=>{operation.current?.abort();operation.current=null;},[]);
+  const refresh=useCallback(async()=>{
+    if (operation.current) return;
+    const controller=new AbortController();operation.current=controller;setError(undefined);
+    try {
+      const r=await fetch(endpoint,{cache:'no-store',signal:controller.signal});
+      if(!r.ok) throw Error();
+      const data=await r.json() as {pins:VisualMemoryCard[]};
+      if(!Array.isArray(data.pins)) throw Error();
+      if(!controller.signal.aborted) {setPins(data.pins);setLoaded(true);}
+    } catch {if(!controller.signal.aborted)setError('failed');}
+    finally {if(operation.current===controller)operation.current=null;}
+  },[]);
+  useEffect(()=>{void refresh();return cancel;},[refresh,cancel]);
+  const mutate=useCallback(async(input:{messageId:string;file:Attachment}|{pin:VisualMemoryCard})=>{
+    if(operation.current)return;
+    const controller=new AbortController();operation.current=controller;
+    const file='file' in input?input.file:null;
+    setBusy('pin' in input?input.pin.attachment_id:input.file.id);setError(undefined);
+    try {
+      if('pin' in input){
+        const id=input.pin.id;
+        const r=await fetch(`${endpoint}/${id}`,{method:'DELETE',signal:controller.signal});
+        if(!r.ok&&r.status!==404)throw Error();
+        if(!controller.signal.aborted)setPins(list=>list.filter(pin=>pin.id!==id));
+      }else{
+        const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messageId:input.messageId,attachmentId:input.file.id}),signal:controller.signal});
+        const data=await r.json().catch(()=>null);
+        if(controller.signal.aborted)return;
+        if(!r.ok) {setError(data?.code==='limit'?'limit':data?.code==='unsafe_source'||data?.code==='summary_unavailable'?'unsafe':'failed');return;}
+        const saved=data?.pin as VisualMemoryCard|undefined;
+        if(!saved||saved.message_id!==input.messageId||saved.attachment_id!==input.file.id||!file)throw Error();
+        setPins(list=>[{...saved,attachment:file},...list.filter(pin=>pin.id!==saved.id)]);
+      }
+    }catch{if(!controller.signal.aborted)setError('failed');}
+    finally{if(operation.current===controller){operation.current=null;setBusy(undefined);}}
+  },[]);
+  const clear=useCallback(()=>{cancel();setPins([]);setBusy(undefined);setError(undefined);},[cancel]);
+  return {pins,busy,error,loaded,refresh,mutate,clear};
+}
+export type VisualMemories=ReturnType<typeof useVisualMemories>;
+
+export function PinAttachments({messageId,items,language,memory}:{messageId:string;items?:Attachment[];language:Language;memory:VisualMemories}) {
+  const text=copy[language];
+  const files=items?.filter(f=>visualMime(f.mimeType));
+  if(!files?.length)return null;
+  return <div className="actions visual-pin-actions">{files.map(file=>{
+    const pinned=memory.pins.some(p=>p.message_id===messageId&&p.attachment_id===file.id);
+    return <button type="button" className="text-button" key={file.id} disabled={pinned||!!memory.busy||!memory.loaded} title={pinned?file.name:text.notice}
+      aria-label={`${pinned?text.pinned:text.pin}: ${file.name}`} onClick={()=>void memory.mutate({messageId,file})}>
+      {pinned?<Check size={13} aria-hidden="true"/>:<Pin size={13} aria-hidden="true"/>} {pinned?text.pinned:memory.busy===file.id?text.busy:text.pin}
+      {files.length>1&&<> · <bdi>{file.name}</bdi></>}
+    </button>;
+  })}</div>;
+}
+
+export function VisualMemoryNotice({memory,language}:{memory:VisualMemories;language:Language}) {
+  const text=copy[language];
+  if(!memory.error)return null;
+  return <p role="status" className="hint">{text[memory.error]} {!memory.loaded&&<button type="button" className="text-button" onClick={()=>void memory.refresh()}>{text.retry}</button>}</p>;
+}
+
+export function VisualMemorySection({memory,language}:{memory:VisualMemories;language:Language}) {
+  const text=copy[language];
+  return <section><h3>{text.heading}</h3><p className="hint">{text.notice}</p>
+    {memory.loaded&&!memory.pins.length&&<p className="hint">{text.empty}</p>}
+    {memory.pins.map(pin=><div className="visual-memory-card" key={pin.id}>
+      <strong dir="auto">{pin.title}</strong><p dir="auto">{pin.summary}</p>
+      {pin.attachment&&<MessageAttachments items={[pin.attachment]} language={language}/>}
+      <button type="button" className="text-button" disabled={!!memory.busy} onClick={()=>void memory.mutate({pin})}>{memory.busy===pin.attachment_id?text.busy:text.remove}</button>
+    </div>)}
+    <VisualMemoryNotice memory={memory} language={language}/>
+  </section>;
+}

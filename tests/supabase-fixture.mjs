@@ -1,0 +1,169 @@
+import { createServer } from 'node:http';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+import { readSnapshot, restoreSnapshot, writeSnapshot } from '../scripts/local-json.mjs';
+
+const uid = '20000000-0000-4000-8000-000000000001';
+export const demoAccount = Object.freeze({email:'mared@example.test',password:'synthetic-local-only'});
+const user = { id:uid, email:demoAccount.email, aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}, created_at:'2026-01-01T00:00:00Z' };
+const encode = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
+const allowedRpc = new Set(['complete_onboarding','has_privacy_pin','save_companion','verify_privacy_pin','change_privacy_pin','wipe_user_memory','get_passkey','put_passkey_challenge','take_passkey_challenge','save_passkey','remove_passkey','advance_passkey','begin_chat','finish_chat','get_hot_memory','apply_memory','vault_save','vault_recall']);
+const readOnlyRpc = new Set(['has_privacy_pin','get_passkey','vault_recall','get_memory_mirror','pulse_status']);
+for (const name of ['get_memory_mirror','update_memory_mirror','get_memory_vault_titles','pulse_status','pulse_subscribe','pulse_unsubscribe','pulse_test']) allowedRpc.add(name);
+for (const name of ['soul_export','soul_import','list_messages','get_message_upload','prepare_visual_memory','list_visual_memories','delete_visual_memory','browse_visual_memories']) allowedRpc.add(name);
+for (const name of ['list_messages','get_message_upload','list_visual_memories','browse_visual_memories']) readOnlyRpc.add(name);
+const selection = /^[a-z_]+(?:,[a-z_]+)*$/;
+export async function fixture({ dataDir, jsonPath } = {}) {
+  const sid = randomUUID();
+  const apiKey = randomBytes(32).toString('base64url');
+  const serviceKey = `sb_secret_${randomBytes(32).toString('base64url')}`;
+  const signingKey = randomBytes(32);
+  const refresh = randomBytes(32).toString('base64url');
+  const snapshot = jsonPath ? await readSnapshot(jsonPath) : null;
+  const db = await PGlite.create(snapshot ? 'memory://' : dataDir ?? 'memory://',{extensions:{pgcrypto}});
+  const migration = await readFile(new URL('../supabase/migrations/001_initial_schema.sql',import.meta.url),'utf8');
+  const baseline = createHash('sha256').update(migration.replaceAll('\r\n','\n')).digest('hex');
+  try {
+    const { rows:[status] } = await db.query("select to_regclass('mared_fixture.baseline') is not null ready");
+    if (status.ready) {
+      const { rows:[applied] } = await db.query('select digest from mared_fixture.baseline');
+      if (applied?.digest !== baseline) throw new Error('Local schema baseline changed. Keep the existing preview folder as a backup and initialize a new local preview.');
+    } else {
+      await db.transaction(async tx => {
+        await tx.exec(`create role anon; create role authenticated; create schema auth; create table auth.users(id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+    create function auth.jwt() returns jsonb language sql stable as $$select jsonb_build_object('session_id',current_setting('request.jwt.claim.session_id',true))$$;
+    grant usage on schema auth to anon,authenticated; insert into auth.users values ('${uid}');`);
+        await tx.exec(migration.replace(/^\s*begin\s*;/i,'').replace(/commit\s*;\s*$/i,''));
+        await tx.exec('create schema mared_fixture; create table mared_fixture.baseline(digest text primary key)');
+        await tx.query('insert into mared_fixture.baseline(digest) values($1)',[baseline]);
+      });
+    }
+    const {rows:[chat]} = await db.query("select to_regclass('mared_private.chat_turns') is not null ready");
+    if (!chat.ready) await db.exec(await readFile(new URL('../supabase/migrations/002_streaming_chat.sql',import.meta.url),'utf8'));
+    const {rows:[gender]}=await db.query("select to_regprocedure('public.save_companion(text,text,text,text,text,text)') is not null ready");
+    if (!gender.ready) await db.exec(await readFile(new URL('../supabase/migrations/003_user_gender.sql',import.meta.url),'utf8'));
+    const {rows:[memory]}=await db.query("select to_regprocedure('public.get_hot_memory()') is not null ready");
+    if (!memory.ready) await db.exec(await readFile(new URL('../supabase/migrations/004_living_memory.sql',import.meta.url),'utf8'));
+    const {rows:[idempotency]}=await db.query("select to_regprocedure('public.begin_chat(uuid,text,text,uuid)') is not null ready");
+    const {rows:[{ready:attachmentChat}]}=await db.query("select to_regprocedure('public.begin_chat(uuid,text,text,uuid,jsonb)') is not null ready");
+    if (!idempotency.ready && !attachmentChat) {
+      let sql;
+      try { sql=await readFile(new URL('../supabase/migrations/005_idempotent_chat.sql',import.meta.url),'utf8'); }
+      catch(error) { if(error.code!=='ENOENT') throw error; }
+      if (sql) await db.exec(sql);
+    }
+    await db.exec("do $$begin if not exists(select 1 from pg_roles where rolname='service_role') then create role service_role; end if; end$$");
+    for (const [fn,file] of [['pulse_status','006_push_and_pulse.sql'],['get_memory_mirror','007_memory_mirror.sql'],['pulse_test','008_persist_pulse.sql']]) {
+      const {rows:[{ready}]}=await db.query('select to_regprocedure($1) is not null ready',[`public.${fn}()`]);
+      if (!ready) await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'));
+    }
+    for(const [signature,file] of [['list_messages(timestamp with time zone,uuid,integer)','009_message_pagination.sql'],['soul_export(text)','010_portable_soul.sql']]) {
+      const {rows:[{ready}]}=await db.query('select to_regprocedure($1) is not null ready',[`public.${signature}`]);
+      if(!ready) await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'));
+    }
+    if(!attachmentChat) await db.exec(await readFile(new URL('../supabase/migrations/011_attachments.sql',import.meta.url),'utf8'));
+    const {rows:[{ready:attachmentProjection}]}=await db.query("select position('m.attachments' in pg_get_functiondef('public.list_messages(timestamptz,uuid,integer)'::regprocedure))>0 ready");
+    if(!attachmentProjection) await db.exec(await readFile(new URL('../supabase/migrations/012_attachment_projections.sql',import.meta.url),'utf8'));
+    for(const [signature,file] of [['save_companion(text,text,text,text,text,text,jsonb,boolean)','013_personality_tuner.sql'],['list_visual_memories()','014_visual_memories.sql']]) {
+      const {rows:[{ready}]}=await db.query('select to_regprocedure($1) is not null ready',[`public.${signature}`]);
+      if(!ready) await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'));
+    }
+    const upgraded=snapshot && await restoreSnapshot(db,snapshot);
+    await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${uid}',false), set_config('request.jwt.claim.session_id','${sid}',false);`);
+    if (jsonPath && (!snapshot || upgraded)) await writeSnapshot(db,jsonPath);
+  } catch (error) { await db.close(); throw error; }
+  if (dataDir && jsonPath && !snapshot) {
+    await db.close();
+    return fixture({jsonPath});
+  }
+  let storageFailed=false;
+  const persist = async () => {
+    if (!jsonPath) return;
+    try {await writeSnapshot(db,jsonPath);}
+    catch {storageFailed=true;throw new Error('Local persistence failed');}
+  };
+  let token;
+  const session = () => {
+    const expires = Math.floor(Date.now()/1000)+3600;
+    const payload = `${encode({alg:'HS256',typ:'JWT'})}.${encode({sub:uid,session_id:sid,role:'authenticated',aud:'authenticated',exp:expires})}`;
+    token = `${payload}.${createHmac('sha256',signingKey).update(payload).digest('base64url')}`;
+    return { access_token:token, token_type:'bearer', refresh_token:refresh, expires_in:3600, expires_at:expires, user };
+  };
+  const calls = [];
+  const values = async (sql,params=[]) => (await db.query(sql,params)).rows;
+  const handle = async (req,res) => {
+    const u = new URL(req.url,'http://localhost');
+    const path = u.pathname, method = req.method;
+    if (calls.length < 1000) calls.push(`${method} ${path}`);
+    const result = (value,status=200) => {res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
+    try {
+      const service=method==='POST'&&path==='/rest/v1/rpc/commit_visual_memory'&&req.headers.apikey===serviceKey;
+      if (req.headers.apikey !== apiKey && !service) return result({message:'Local API key required',code:'401'},401);
+      if (storageFailed) return result({message:'Local storage unavailable; restart after checking disk access',code:'storage_failed'},503);
+      const chunks=[];
+      let size=0;
+      const maxBody=path==='/rest/v1/rpc/soul_import' && token && req.headers.authorization===`Bearer ${token}` ? 48*1024*1024 : 65_536;
+      for await (const chunk of req) { size+=chunk.length;if (size>maxBody) return result({message:'Body too large'},413);chunks.push(chunk); }
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      if (service) {
+        const args=['p_user_id','p_revision','p_message_id','p_attachment_id','p_title','p_summary'];
+        if (Object.keys(body).length!==args.length||body.p_user_id!==uid||args.some(key=>typeof body[key]!=='string')) return result({message:'Invalid visual pin'},400);
+        const value=await db.transaction(async tx=>{
+          await tx.exec('set local role service_role');
+          const {rows:[row]}=await tx.query('select public.commit_visual_memory($1,$2,$3,$4,$5,$6) as value',args.map(key=>body[key]));
+          return row.value;
+        });
+        await persist();
+        return result(value);
+      }
+      if (method==='POST' && ['/auth/v1/signup','/auth/v1/token'].includes(path)) {
+        if (path==='/auth/v1/token' && u.searchParams.get('grant_type')==='refresh_token') {
+          if (body.refresh_token===refresh && token) return result(session());
+          return result({message:'Local session expired',code:'refresh_token_not_found'},400);
+        }
+        if (body.email===demoAccount.email && body.password===demoAccount.password) return result(session());
+        return result({message:'Use the local demo account',code:'invalid_credentials'},400);
+      }
+      if (!token || req.headers.authorization!==`Bearer ${token}`) return result({message:'Fixture session missing',code:'session_not_found'},401);
+      if (path==='/auth/v1/user') return result(user);
+      if (path==='/auth/v1/logout') {res.writeHead(204);return res.end();}
+      if (path.startsWith('/rest/v1/rpc/')) {
+        const fn=path.split('/').at(-1), params=Object.keys(body);
+        if (!allowedRpc.has(fn) || !params.every(k=>/^p_[a-z_]+$/.test(k))) return result({message:'Unsupported RPC'},400);
+        const [row] = await values(`select public.${fn}(${params.map((p,i)=>`${p}=>$${i+1}`).join(',')}) as value`,Object.values(body));
+        if (!readOnlyRpc.has(fn)) await persist();
+        return result(row.value === '' ? null : row.value);
+      }
+      const table=path.split('/').at(-1), select=u.searchParams.get('select');
+      const single=(req.headers.accept ?? '').includes('application/vnd.pgrst.object');
+      if (method==='GET' && ['user_profiles','companion_settings','messages'].includes(table) && selection.test(select)) {
+        const limit=u.searchParams.get('limit')==='20'?20:100;
+        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`);
+        if (single && rows.length!==1) return result({message:'No row',details:'The result contains 0 rows',code:'PGRST116'},406);
+        return result(single ? rows[0] : rows);
+      }
+      if (method==='PATCH' && table==='user_profiles') {
+        const [key] = Object.keys(body);
+        if (!['preferred_language','preferred_theme'].includes(key)) return result({message:'Unsupported preference'},400);
+        await values(`update public.user_profiles set ${key}=$1 where user_id=auth.uid() and onboarding_completed`,[body[key]]);
+        await persist();
+        res.writeHead(204);return res.end();
+      }
+      if (method==='POST' && table==='messages' && selection.test(select)) {
+        const rows=await values(`insert into public.messages(role,content) values($1,$2) returning ${select}`,[body.role,body.content]);
+        await persist();
+        return result(single ? rows[0] : rows,201);
+      }
+      return result({message:`Unsupported fixture request: ${method} ${path}`},404);
+    } catch(error) { console.error('Fixture error:',error.code??error.name);return result({message:'Fixture DB request failed',code:error.code??'XX000'},storageFailed?503:400); }
+  };
+  let queue=Promise.resolve();
+  const server = createServer((req,res) => {
+    queue=queue.then(()=>handle(req,res)).catch(()=>{if(!res.destroyed)res.destroy();});
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  return { db, calls, apiKey, serviceKey, url:`http://127.0.0.1:${server.address().port}`, close:async()=>{server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); await queue;await db.close();} };
+}

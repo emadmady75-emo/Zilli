@@ -1,0 +1,64 @@
+/* Scoped to the companion stage; the desktop split does not touch onboarding. */
+@media (min-width: 800px) {
+  .room:has(> [data-zilli-stage]) { grid-template-columns: minmax(0, 34fr) minmax(0, 66fr); }
+  .room > [data-zilli-stage] .orbit { width: clamp(148px, 19vw, 250px); }
+}
+
+.room > [data-zilli-stage] {
+  background: radial-gradient(ellipse at 50% 43%, color-mix(in srgb,var(--aura) 14%,var(--solid)),transparent 74%), var(--card);
+}
+.room > [data-zilli-stage]::before { opacity: .42; background-size: 19px 19px; }
+.room > [data-zilli-stage] .stage-eyebrow {
+  padding: 5px 9px; border: 1px solid var(--border); border-radius: 99px;
+  background: color-mix(in srgb,var(--solid) 82%,transparent);
+}
+.room > [data-zilli-stage] .stage-label { padding-inline-end: 34px; }
+.room > [data-zilli-stage] .stage-label h1 { font-size: clamp(1.65rem,4vw,3rem); }
+[data-zilli-stage][data-compact=false] .stage-presence-card { padding:8px 10px;margin-block-start:8px;border:1px solid var(--border);border-radius:12px;background:var(--card); }
+[data-zilli-stage] .stage-presence-title { display:block;color:var(--muted);font-size:.7rem;font-weight:650;margin-block-end:3px; }
+[data-zilli-stage] .stage-presence-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+[data-zilli-stage] .presence { min-width: 0; overflow-wrap: anywhere; }
+[data-zilli-stage] .presence i { flex: none; }
+[data-zilli-stage] .stage-pins {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 8px;
+  border: 1px solid var(--border); border-radius: 99px; background: var(--solid); color: var(--muted);
+  font-size: .75rem; font-weight: 650;
+}
+[data-zilli-stage] button.stage-pins { min-height: 32px; color: var(--accent); }
+[data-zilli-stage] button.stage-pins:hover { background: var(--wash); }
+.room > [data-zilli-stage] .stage-wave { color: var(--accent); }
+.room > [data-zilli-stage][data-phase=listening] .orbit-ring-glow { opacity: .74; }
+
+/* These loops are confined to the workspace companion. OS reduce still applies to transitions,
+   scrolling, and all other UI; the companion's own switch stops these decorative loops. */
+.room > [data-zilli-stage] .halo { animation: maredAuraBreathe 6.5s ease-in-out infinite; }
+.room > [data-zilli-stage] .orbit-ring-glow .orbit-ring { animation: maredRingGlow 6.5s ease-in-out infinite; }
+.room > [data-zilli-stage] .avatar-frame { animation: zilli-stage-float 5s ease-in-out infinite; }
+.room > [data-zilli-stage] .avatar-art { transition:rotate .7s ease; }
+.room > [data-zilli-stage][data-phase=listening]:not([data-reduced-motion=true]) .avatar-art { rotate:-2deg; }
+.room > [data-zilli-stage] .av-eyes { transform-box: fill-box; transform-origin: center; animation: zilli-stage-blink 5.3s ease-in-out infinite; }
+.room > [data-zilli-stage][data-phase=listening] [data-stage-listening] { animation: zilli-stage-listen 1.4s ease-in-out infinite; }
+.room > [data-zilli-stage]:is([data-phase=thinking],[data-phase=speaking]) .stage-wave i {
+  animation: voice-wave 1.6s ease-in-out var(--wave-offset,0s) infinite;
+}
+@keyframes zilli-stage-float { 0%,100% { transform: translateY(3px); } 50% { transform: translateY(-3px); } }
+@keyframes zilli-stage-blink { 0%,91%,97%,100% { transform: scaleY(1); } 94% { transform: scaleY(.18); } }
+@keyframes zilli-stage-listen { 0%,100% { opacity: .65; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .room > [data-zilli-stage] :is(.halo,.orbit-ring-glow .orbit-ring) { animation-duration: 6.5s !important; will-change: transform, opacity; }
+  .room > [data-zilli-stage] .avatar-frame { animation-duration: 5s !important; }
+  .room > [data-zilli-stage] .av-eyes { animation-duration: 5.3s !important; }
+  .room > [data-zilli-stage] [data-stage-listening] { animation-duration: 1.4s !important; }
+  .room > [data-zilli-stage] .stage-wave i { animation-duration: 1.6s !important; }
+}
+[data-zilli-stage][data-reduced-motion=true] :is(.halo,.orbit-ring-glow .orbit-ring,.avatar-frame,.av-eyes,[data-stage-listening],.stage-wave i) {
+  animation-name: none !important;
+}
+[data-zilli-stage][data-reduced-motion=true] :is(.halo,.orbit-ring-glow .orbit-ring) { will-change: auto; }
+
+@media (max-width: 799px) {
+  .room > [data-zilli-stage][data-compact=true] .stage-label { padding-inline-end: 0; }
+  .room > [data-zilli-stage][data-compact=true] .stage-presence-row { gap: 3px 6px; }
+  .room > [data-zilli-stage][data-compact=true] .stage-pins { min-height: 24px; padding: 2px 5px; line-height: 1.2; }
+}

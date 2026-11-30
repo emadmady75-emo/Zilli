@@ -1,0 +1,40 @@
+import type { Avatar, Aura, Gender, Language, Theme } from '@/lib/preferences';
+import type { ApplyMemoryResult, HotMemory, MemoryPatch, VaultRecallResult, VaultSaveResult } from '@/lib/memory/types';
+import type { MessagePage } from '@/lib/timeline/messages';
+import type { Attachment } from '@/lib/attachments/types';
+import type { PersonalityTuner } from '@/lib/personality';
+import type { VisualMemoryRpcFunctions } from '@/lib/memory/visual';
+
+type Table<Row, Insert = Partial<Row>, Update = Partial<Row>> = { Row: Row; Insert: Insert; Update: Update; Relationships: [] };
+type Rpc<Args, Returns> = { Args: Args; Returns: Returns };
+export type Profile = { user_id: string; nickname: string; user_gender: Gender; preferred_language: Language; preferred_theme: Theme; biometrics_enabled: boolean; onboarding_completed: boolean; created_at: string; updated_at: string };
+export type Settings = { user_id: string; companion_name: string; companion_gender: Gender; avatar_preset: Avatar; aura_color: Aura; personality_tuner:PersonalityTuner; reduced_motion:boolean; updated_at: string };
+export type Message = { id: string; role: 'user' | 'assistant'; content: string; mood_tag: string; created_at: string; attachments?:Attachment[] };
+export type PinResult = 'ok' | 'unset' | 'invalid' | 'blocked';
+type CompanionArgs = { p_nickname: string; p_name: string; p_gender: Gender; p_avatar: Avatar; p_aura: Aura; p_user_gender: Gender };
+type Empty = Record<never, never>;
+type ChallengeArgs = { p_session: string; p_kind: 'enroll' | 'unlock' };
+export type Database = { public: { Tables: {
+  user_profiles: Table<Profile>; companion_settings: Table<Settings>;
+  messages: Table<Message & { user_id: string }, { role: Message['role']; content: string }>;
+}; Views: Empty; Functions: {
+  complete_onboarding: Rpc<CompanionArgs & { p_language: Language; p_theme: Theme; p_pin: string | null }, undefined>;
+  save_companion: Rpc<CompanionArgs & {p_personality_tuner:PersonalityTuner;p_reduced_motion:boolean}, undefined>;
+  has_privacy_pin: Rpc<Empty, boolean>; verify_privacy_pin: Rpc<{ p_pin: string }, PinResult>;
+  change_privacy_pin: Rpc<{ p_current: string | null; p_new: string | null }, PinResult>;
+  wipe_user_memory: Rpc<Empty, undefined>;
+  list_messages: Rpc<{p_before_at?:string|null;p_before_id?:string|null;p_limit?:number|null},MessagePage>;
+  get_hot_memory: Rpc<Empty, HotMemory>;
+  apply_memory: Rpc<{ p_revision:string; p_source_message_id:string; p_patch:MemoryPatch }, ApplyMemoryResult>;
+  vault_save: Rpc<{ p_revision:string; p_turn_id:string; p_title:string; p_content:string }, VaultSaveResult>;
+  vault_recall: Rpc<{ p_revision:string; p_turn_id:string; p_query:string }, VaultRecallResult>;
+  begin_chat: Rpc<{p_id:string;p_mode:'message'|'first_encounter'|'retry';p_content:string|null;p_message_id:string|null;p_attachments?:Attachment[]}, {status:'ok'|'busy'|'not_empty'|'nothing_to_retry'|'unauthorized'|'invalid';message?:Message|null}>;
+  get_message_upload: Rpc<{p_storage_path:string},Attachment|null>;
+  finish_chat: Rpc<{p_id:string;p_content:string|null;p_mood:string|null}, Message|null>;
+  put_passkey_challenge: Rpc<ChallengeArgs & {p_challenge:string}, undefined>;
+  take_passkey_challenge: Rpc<ChallengeArgs, string|null>;
+  get_passkey: Rpc<Empty, {id:string;key:string;counter:number}|null>;
+  save_passkey: Rpc<{p_pin:string;p_id:string;p_key:string;p_count:number}, PinResult>;
+  remove_passkey: Rpc<{p_pin:string}, PinResult>;
+  advance_passkey: Rpc<{p_id:string;p_old:number;p_count:number}, boolean>;
+} & VisualMemoryRpcFunctions; Enums: Empty; CompositeTypes: Empty } };

@@ -1,0 +1,329 @@
+'use client';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUp, LockKeyhole, MessagesSquare, Paperclip, Settings2, Sparkles } from 'lucide-react';
+import { loadMessages } from '@/app/actions';
+import { directory } from '@/lib/preferences';
+import type { CompanionWithPersonality } from '@/lib/personality';
+import { isMood, type Mood } from '@/lib/ai/mood';
+import { sseData } from '@/lib/ai/sse';
+import { replyPacer } from '@/lib/ai/pacing';
+import type { Source } from '@/lib/ai/live-search';
+import { isVaultPlaceholder } from '@/lib/memory/vault';
+import type { Copy } from '@/lib/i18n/translations';
+import type { Message } from '@/lib/supabase/types';
+import { bridgeLatest, emptyTimeline, mergeMessages, messageDays, receiveLatest, receiveOlder, type MessageCursor, type MessagePage } from '@/lib/timeline/messages';
+import { Brand } from './brand';
+import { auraStyle, CompanionStage } from './companion-stage';
+import { PreferencesControls, useLanguage } from './language-provider';
+import { PrivacyLockGate } from './privacy-lock-gate';
+import { SettingsDrawer } from './settings-drawer';
+import { MemoryMirror } from './memory-mirror';
+import { LiveMessageMarkdown, MessageMarkdown } from './message-markdown';
+import { ComposerField } from './composer-field';
+import { attachmentCopy, AttachmentPreviews, MessageAttachments, type DraftAttachment } from './chat-attachments';
+import { acceptsAttachment, ATTACHMENT_ACCEPT } from '@/lib/attachments/accept';
+import { PinAttachments, useVisualMemories, VisualMemoryNotice } from './visual-memories';
+
+type Mode='first_encounter'|'message'|'retry';
+type SessionReply={sessionText?:string;sources?:Source[];suggestions?:Source[]};
+type Event={type:'user';data:Message}|{type:'done';data:Message&SessionReply&{model?:string;provider?:string}}|{type:'reset';data:Record<string,never>}|{type:'mood';data:{mood:Mood}}|{type:'delta';data:{text:string}}|{type:'error';data:{code:string}};
+const errors:Record<string,keyof Copy>={missing_key:'missingKey',invalid_config:'badAiConfig',provider_auth:'providerAuth',rate_limited:'providerBusy',busy:'chatBusy',storage_failed:'failed',vault_retry:'vaultRetry'};
+const fileErrors={invalid_attachment:'invalid',attachment_too_large:'invalid',attachment_not_found:'missing',vision_unavailable:'vision',vault_attachment:'vault'} as const;
+const feeling:Record<Mood,keyof Copy>={anchor:'calm',copilot:'focused',nudge:'spark',playful:'playful'};
+
+async function fetchMessagePage(cursor:MessageCursor,signal:AbortSignal):Promise<MessagePage> {
+  const query=new URLSearchParams({beforeAt:cursor.created_at,beforeId:cursor.id});
+  const response=await fetch(`/api/messages?${query}`,{signal,cache:'no-store'});
+  if (!response.ok) throw new Error('Message page unavailable');
+  return response.json();
+}
+
+export function Workspace({ initialCompanion, hasPinInitially, hasBiometricsInitially, providerLabel }: { initialCompanion: CompanionWithPersonality; hasPinInitially: boolean; hasBiometricsInitially: boolean; providerLabel:string|null }) {
+  const [hasPin,setHasPin] = useState(hasPinInitially);
+  const [biometrics,setBiometrics] = useState(hasBiometricsInitially);
+  const [locked,setLocked] = useState(hasPinInitially);
+  const [companion,setCompanion] = useState(initialCompanion);
+  return <PrivacyLockGate locked={locked} biometrics={biometrics} onUnlock={() => setLocked(false)}><Room providerLabel={providerLabel} saved={companion} onSave={setCompanion} hasPin={hasPin} biometrics={biometrics} onBio={setBiometrics} onPin={enabled => {setHasPin(enabled);if (!enabled) setBiometrics(false);}} lock={() => setLocked(true)}/></PrivacyLockGate>;
+}
+function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerLabel }: { saved: CompanionWithPersonality; onSave: (value: CompanionWithPersonality) => void; hasPin: boolean; onPin: (value: boolean) => void; lock: () => void; biometrics: boolean; onBio: (value: boolean) => void; providerLabel:string|null }) {
+  const { copy, language } = useLanguage();
+  const [draft,setDraft] = useState(saved);
+  const [settings,setSettings] = useState<'general' | 'privacy' | null>(null);
+  const [mirror,setMirror] = useState(false);
+  const visualMemory=useVisualMemories();
+  const openVisualMemory=useCallback(()=>setMirror(true),[]);
+  const [historyPage,setHistoryPage] = useState(emptyTimeline);
+  const { messages,nextCursor } = historyPage;
+  const [olderState,setOlderState] = useState<'idle'|'loading'|'error'>('idle');
+  const [sessionReplies,setSessionReplies]=useState<Record<string,SessionReply>>({});
+  const [lastModel,setLastModel]=useState<string>();
+  const [state,setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [retry,setRetry] = useState(0);
+  const [entry,setEntry] = useState('');
+  const [composing,setComposing]=useState(false);
+  const [files,setFiles]=useState<DraftAttachment[]>([]);
+  const [dragging,setDragging]=useState(false);
+  const dragDepth=useRef(0);
+  const picker=useRef<HTMLInputElement>(null);
+  const [fileError,setFileError]=useState<keyof typeof attachmentCopy.en>();
+  const [reply,setReply]=useState('');
+  const [phase,setPhase]=useState<'idle'|'thinking'|'speaking'>('idle');
+  const [incoming,setIncoming]=useState<Mood>();
+  const [chatError,setChatError]=useState<keyof Copy>();
+  const [compact,setCompact]=useState(false);
+
+  const timeline = useRef<HTMLDivElement>(null);
+  const latestRequest=useRef<AbortController|null>(null);
+  const knownHead=useRef<MessageCursor|null>(null);
+  const olderRequest=useRef<AbortController|null>(null);
+  const olderButton=useRef<HTMLButtonElement>(null);
+  const anchor=useRef<{element:HTMLElement;top:number;restoreFocus:boolean}|null>(null);
+
+  const active=useRef<AbortController|null>(null);
+  const failedSubmission=useRef<{mode:Mode;content?:string;messageId?:string;files?:File[]}|null>(null);
+  const stick=useRef(true);
+  const scrollExtent=useRef<number|null>(null);
+  const autoEncounter=useRef(false);
+  const stageMood=messages.findLast(m=>m.role==='assistant')?.mood_tag;
+  const mood=incoming ?? (isMood(stageMood)?stageMood:undefined);
+  const pending=phase!=='idle';
+  const fileCopy=attachmentCopy[language];
+  function stageFiles(incoming:File[]) {
+    if(pending||state!=='ready'||!incoming.length)return;
+    const normalized=incoming.map(file=>{
+      if(file.name.includes('.'))return file;
+      const extension=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'} as Record<string,string>)[file.type];
+      return extension?new File([file],`screenshot.${extension}`,{type:file.type}):file;
+    });
+    const valid=normalized.filter(acceptsAttachment);
+    const available=Math.max(0,3-files.length);
+    setFileError(valid.length!==incoming.length||valid.length>available?'invalid':undefined);
+    setFiles([...files,...valid.slice(0,available).map(file=>({key:crypto.randomUUID(),file}))]);
+  }
+  const thinking=copy[saved.gender==='female'?'thinkingFemale':'thinking'];
+  const speaking=copy[saved.gender==='female'?'speakingFemale':'speaking'];
+  const days=useMemo(()=>messageDays(messages,language),[messages,language]);
+  const clock=useMemo(()=>new Intl.DateTimeFormat(language,{hour:'numeric',minute:'2-digit'}),[language]);
+  const addMessage=useCallback((message:Message)=>{
+    setHistoryPage(history=>({...history,messages:mergeMessages(history.messages,[message])}));
+  },[]);
+  const showPulse=useCallback((message:Message)=>{
+    stick.current=true;
+    addMessage(message);
+    setDraft(saved);setSettings(null);
+  },[addMessage,saved]);
+  useEffect(()=>{
+    if (new URLSearchParams(location.search).get('pulse')==='1') {
+      const url=new URL(location.href);url.searchParams.delete('pulse');history.replaceState(history.state,'',url);
+    }
+    const receive=(event:MessageEvent)=>{
+      if (event.data?.type==='mared:pulse') setRetry(n=>n+1);
+    };
+    navigator.serviceWorker?.addEventListener('message',receive);
+    return ()=>navigator.serviceWorker?.removeEventListener('message',receive);
+  },[]);
+  useEffect(() => {
+    const request=new AbortController();
+    latestRequest.current=request;
+    const current=()=>!request.signal.aborted;
+    const failed=()=>{if (current()) setState(previous=>previous==='ready'?'ready':'error');};
+    void loadMessages().then(async r => {
+      if (!current()) return;
+      if (r.status!=='ok') return failed();
+      const page=await bridgeLatest(r,knownHead.current,cursor=>fetchMessagePage(cursor,request.signal));
+      if (!current()) return;
+      knownHead.current=r.messages.at(-1)??knownHead.current;
+      setHistoryPage(history=>receiveLatest(history,page));setState('ready');
+    }).catch(failed);
+    return () => request.abort();
+  },[retry]);
+  useEffect(()=>()=>{active.current?.abort();olderRequest.current?.abort();},[]);
+  const syncStickyTimeline=useCallback(()=>{
+    const room=timeline.current;
+    if (!room) return;
+    scrollExtent.current=room.scrollHeight-room.clientHeight;
+    if (stick.current) room.scrollTop=room.scrollHeight;
+  },[]);
+  useLayoutEffect(()=>{
+    const room=timeline.current;
+    if (!room) return;
+    const previous=anchor.current;
+    anchor.current=null;
+    if (previous && room.contains(previous.element)) {
+      room.scrollTop+=previous.element.getBoundingClientRect().top-previous.top;
+      scrollExtent.current=room.scrollHeight-room.clientHeight;
+      if (previous.restoreFocus) room.focus({preventScroll:true});
+    } else syncStickyTimeline();
+  },[historyPage,syncStickyTimeline]);
+  useLayoutEffect(()=>{
+    const room=timeline.current;
+    if (!room) return;
+    // Growing the composer or collapsing the stage changes the scrollport size.
+    const observer=new ResizeObserver(syncStickyTimeline);
+    observer.observe(room);
+    return ()=>observer.disconnect();
+  },[syncStickyTimeline]);
+  async function loadOlder() {
+    if (!nextCursor || olderRequest.current) return;
+    const cursor=nextCursor;
+    const request=new AbortController();
+    olderRequest.current=request;
+    const current=()=>!request.signal.aborted;
+    setOlderState('loading');
+    try {
+      const page=await fetchMessagePage(cursor,request.signal);
+      if (!current()) return;
+      const room=timeline.current;
+      if (room) {
+        const top=room.getBoundingClientRect().top;
+        const articles=Array.from(room.querySelectorAll<HTMLElement>('[data-message-id]'));
+        const element=articles.find(article=>article.getBoundingClientRect().bottom>top)??articles[0];
+        if (element) anchor.current={element,top:element.getBoundingClientRect().top,restoreFocus:document.activeElement===olderButton.current};
+      }
+      stick.current=false;
+      setHistoryPage(history=>receiveOlder(history,cursor,page));
+      setOlderState('idle');
+    } catch {if (current()) setOlderState('error');}
+    finally {if (olderRequest.current===request) olderRequest.current=null;}
+  }
+  const generate=useCallback(async(mode:Mode,content?:string,messageId=mode==='message'?crypto.randomUUID():undefined,attachments:File[]=[])=>{
+    if (active.current) return;
+    const abort=new AbortController();active.current=abort;stick.current=true;
+    failedSubmission.current={mode,content,messageId,files:attachments};
+    setFileError(undefined);setChatError(undefined);setReply('');setIncoming(undefined);setPhase('thinking');
+    const startPacer=()=>replyPacer(abort.signal,text=>{setPhase('speaking');setReply(s=>s+text);});
+    let pacer=startPacer();
+    try {
+      const fields={mode,content,messageId:mode==='message'?messageId:undefined,retryMessageId:mode==='retry'?messageId:undefined,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Africa/Cairo',clientIsoTime:new Date().toISOString()};
+      const form=attachments.length?new FormData():null;
+      if(form){for(const [key,value] of Object.entries(fields))if(value!==undefined)form.set(key,value);for(const file of attachments)form.append('files',file);}
+      function report(code:string) {
+        const error=Object.hasOwn(fileErrors,code)?fileErrors[code as keyof typeof fileErrors]:undefined;
+        if(error)setFileError(error);else setChatError(errors[code]??'chatFailed');
+      }
+      const r=await fetch('/api/chat',{method:'POST',...(form?{body:form}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(fields)}),signal:abort.signal});
+      if (!r.ok || !r.body) {
+        const data=await r.json().catch(()=>null);
+        if (data?.code==='not_empty' || data?.code==='nothing_to_retry') {failedSubmission.current=null;setRetry(n=>n+1);return;}
+        report(data?.code);return;
+      }
+      for await (const raw of sseData(r.body)) {
+        if (abort.signal.aborted) return;
+        const e=JSON.parse(raw) as Event;
+        if (e.type==='user') {addMessage(e.data);if(mode==='message'){setEntry('');setFiles([]);}if(!isVaultPlaceholder(e.data.content))failedSubmission.current={mode:'retry',messageId:e.data.id};}
+        if (e.type==='mood' && isMood(e.data.mood)) setIncoming(e.data.mood);
+        if (e.type==='reset') {pacer.cancel();pacer=startPacer();setReply('');setIncoming(undefined);setPhase('thinking');}
+        if (e.type==='delta') pacer.push(e.data.text);
+        if (e.type==='done') {
+          await pacer.finish();
+          if (!abort.signal.aborted) {
+            const {sessionText,sources,suggestions,model,provider,...message}=e.data;
+            if (model) setLastModel(provider?`${provider} · ${model}`:model);
+            if (sessionText) setSessionReplies(old=>({...old,[message.id]:{sessionText,sources,suggestions}}));
+            failedSubmission.current=null;addMessage(message);setReply('');
+          }
+          return;
+        }
+        if (e.type==='error') {if(e.data.code==='vault_retry')failedSubmission.current=null;report(e.data.code);return;}
+      }
+      if (!abort.signal.aborted) setChatError('chatFailed');
+    } catch {if (!abort.signal.aborted) setChatError('chatFailed');}
+    finally {
+      pacer.cancel();
+      if (active.current===abort) active.current=null;
+      if (!abort.signal.aborted) {setReply('');setIncoming(undefined);setPhase('idle');}
+    }
+  },[addMessage]);
+  useEffect(()=>{
+    if (state==='ready' && messages.length===0 && !autoEncounter.current) {
+      autoEncounter.current=true;
+      void generate('first_encounter');
+    }
+  },[generate,state,messages.length]);
+  function retryReply() {
+    const last=failedSubmission.current;
+    if (last) void generate(last.mode,last.content,last.messageId,last.files);
+    else if (!messages.length) void generate('first_encounter');
+    else if (messages.at(-1)?.role==='user') void generate('retry',undefined,messages.at(-1)?.id);
+    else {setChatError(undefined);setRetry(n=>n+1);}
+  }
+  function reset() {
+    visualMemory.clear();
+    latestRequest.current?.abort();latestRequest.current=null;
+    knownHead.current=null;
+    olderRequest.current?.abort();olderRequest.current=null;
+    active.current?.abort();active.current=null;
+    anchor.current=null;
+    stick.current=true;
+    failedSubmission.current=null;
+    setLastModel(undefined);
+    setHistoryPage(emptyTimeline);setOlderState('idle');setState('ready');
+    setSessionReplies({});setEntry('');setFiles([]);setFileError(undefined);setChatError(undefined);setReply('');setIncoming(undefined);setCompact(false);
+    autoEncounter.current=true;
+    void generate('first_encounter');
+  }
+  return <div className="frame" style={auraStyle(draft.aura)}><header className="header"><Brand label={copy.brand}/><div className="header-actions">
+    <PreferencesControls/><button className="icon" type="button" disabled={!hasPin && pending} aria-label={copy.lock} onClick={() => hasPin ? lock() : setSettings('privacy')}><LockKeyhole size={18}/></button>
+    <button className="icon" type="button" disabled={pending} aria-label={copy.settings} onClick={() => setSettings('general')}><Settings2 size={19}/></button>
+    <button className="icon" type="button" disabled={pending} aria-label={copy.memoryMirror} onClick={()=>setMirror(true)}><Sparkles size={18}/></button>
+  </div></header>
+  <main className="room" onClick={e=>{if(e.target instanceof Element && e.target.closest('[data-stage-toggle]')) setCompact(v=>!v);}}><CompanionStage companionName={draft.name} avatarPreset={draft.avatar} auraColor={draft.aura} moment={messages.length<2?copy.cafe:copy.moment}
+    present={pending?`${draft.name} · ${phase==='thinking'?thinking:speaking}`:mood?copy[feeling[mood]]:copy.present} moodTag={mood} isThinking={phase==='thinking'} isStreaming={phase==='speaking'}
+    typing={composing&&!pending&&!!entry.trim()} language={language} reducedMotion={draft.reducedMotion} visualPinCount={visualMemory.pins.length}
+    visualPinJumpKey={visualMemory.pins[0]?.message_id} onVisualPinJump={openVisualMemory}
+    isCompact={compact} toggleLabel={compact?copy.expandStage:copy.shrinkStage}/>
+    <section className="glass conversation" aria-labelledby="room-title"
+      onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth.current++;if(!pending&&state==='ready')setDragging(true);}}}
+      onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();}}
+      onDragLeave={()=>{dragDepth.current=Math.max(0,dragDepth.current-1);if(!dragDepth.current)setDragging(false);}}
+      onDrop={e=>{if(!e.dataTransfer.types.includes('Files'))return;e.preventDefault();dragDepth.current=0;setDragging(false);stageFiles(Array.from(e.dataTransfer.files));}}>
+      {dragging&&<div className="attachment-drop"><Paperclip size={24}/>{fileCopy.drop}</div>}
+      <header className="conversation-header"><h2 id="room-title"><MessagesSquare size={18}/> {copy.room}</h2></header>
+      <div className="timeline" ref={timeline} role="log" aria-label={copy.room} tabIndex={0} onLoadCapture={syncStickyTimeline} onScroll={e=>{
+        const a=e.currentTarget,extent=a.scrollHeight-a.clientHeight;
+        // Resizing the viewport or loading an image can also emit scroll events.
+        if (extent===scrollExtent.current) stick.current=extent-a.scrollTop<40;
+        else syncStickyTimeline();
+      }}
+        onWheel={e=>{if(e.deltaY>0)setCompact(true);}} onTouchMove={()=>{if(timeline.current?.scrollTop)setCompact(true);}}>
+        {state === 'loading' && <p className="hint room-state">{copy.loading}</p>}
+        {state === 'error' && <div className="room-state"><p role="status">{copy.failed}</p><button className="secondary" onClick={() => {setState('loading');setRetry(v => v+1);}}>{copy.retry}</button></div>}
+        {state==='ready' && !messages.length && !reply && <div className="empty"><span className="brand-mark"><Sparkles size={21}/></span><h3>{copy.cafe}</h3>{pending && <p>{thinking}</p>}</div>}
+        {nextCursor && <div className="timeline-history"><button ref={olderButton} className="secondary" type="button" aria-disabled={olderState==='loading'} onClick={()=>void loadOlder()}>{copy.loadOlder}</button><span role="status">{olderState==='loading'?copy.loadingOlder:olderState==='error'?copy.olderFailed:null}</span></div>}
+        {days.map(({message:m,day}) => {
+          const text=sessionReplies[m.id]?.sessionText??m.content;
+          return <Fragment key={m.id}>{day && <div className="timeline-day"><time dateTime={day.date}>{day.label}</time></div>}
+            <article data-message-id={m.id} className={`message ${m.role}`}><span><bdi>{m.role === 'user' ? copy.you : saved.name}</bdi> · <time dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time></span>
+              {text&&(m.role==='assistant'&&!isVaultPlaceholder(m.content)?<MessageMarkdown text={text}/>:<p dir="auto">{text}</p>)}
+              <MessageAttachments items={m.attachments} language={language}/>
+              {m.role==='user'&&<PinAttachments messageId={m.id} items={m.attachments} language={language} memory={visualMemory}/>}
+              <SourceList label={copy.googleSuggestions} links={sessionReplies[m.id]?.suggestions}/>
+              <SourceList label={copy.webSources} links={sessionReplies[m.id]?.sources}/>
+            </article>
+          </Fragment>;
+        })}
+        {reply && <article className="message assistant live-reply" aria-live="off"><span><bdi>{saved.name}</bdi></span><LiveMessageMarkdown text={reply} afterLayout={syncStickyTimeline}/></article>}
+      </div>
+      <footer className="compose"><AttachmentPreviews items={files} language={language} pending={pending} remove={key=>{setFileError(undefined);setFiles(list=>list.filter(file=>file.key!==key));}}/>
+      <form onSubmit={e=>{e.preventDefault();if((entry.trim()||files.length)&&!pending&&state==='ready')void generate('message',entry,undefined,files.map(item=>item.file));}}>
+        <input hidden ref={picker} type="file" accept={ATTACHMENT_ACCEPT} multiple onChange={e=>{stageFiles(Array.from(e.currentTarget.files??[]));e.currentTarget.value='';}}/>
+        <button className="icon attachment-pick" type="button" aria-label={fileCopy.pick} title={fileCopy.pick} onClick={()=>picker.current?.click()} disabled={pending||state!=='ready'||files.length>=3}><Paperclip size={19}/></button>
+        <ComposerField label={copy.composer} direction={directory(language)} value={entry} onFocus={()=>{setComposing(true);setCompact(true);}} onBlur={()=>setComposing(false)} onChange={setEntry}
+          onPaste={e=>{const incoming=Array.from(e.clipboardData.files);if(incoming.length){e.preventDefault();stageFiles(incoming);}}} readOnly={pending} disabled={state!=='ready'}/>
+        <button className="send" aria-label={copy.send} disabled={(!entry.trim()&&!files.length)||pending||state!=='ready'}><ArrowUp size={20}/></button>
+      </form>
+      {fileError&&<div className="chat-alert" role="status"><span>{fileCopy[fileError]}</span>{fileError==='vision'&&<button className="text-button" type="button" onClick={retryReply}>{copy.retry}</button>}</div>}
+      {chatError && <div className="chat-alert" role="status"><span>{copy[chatError]}</span>{chatError!=='vaultRetry' && <button type="button" className="text-button" onClick={retryReply}>{copy.retry}</button>}</div>}
+      {!mirror&&messages.some(m=>m.attachments?.length)&&<VisualMemoryNotice memory={visualMemory} language={language}/>}
+      </footer>
+    </section>
+  </main>
+  {settings && <SettingsDrawer providerLabel={providerLabel} lastModel={lastModel} saved={saved} hasPin={hasPin} biometrics={biometrics} onBio={onBio} close={() => {setSettings(null);setDraft(saved);}} preview={setDraft} onSave={c => {onSave(c);setDraft(c);}} onPin={onPin} onWipe={reset} privacyFirst={settings === 'privacy'} onPulse={showPulse} onMirror={()=>{setSettings(null);setDraft(saved);setMirror(true);}}/>}
+  {mirror && <MemoryMirror companionName={saved.name} hasPin={hasPin} visualMemory={visualMemory} onClose={()=>setMirror(false)}/>}
+  </div>;
+}
+
+function SourceList({links,label}:{links?:Source[];label:string}) {
+  if (!links?.length) return null;
+  return <div className="reply-sources"><strong>{label}</strong><ul>{links.map(link=><li key={link.url}><a href={link.url} target="_blank" rel="noopener noreferrer"><bdi>{link.title}</bdi></a></li>)}</ul></div>;
+}

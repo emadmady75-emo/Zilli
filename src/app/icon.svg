@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    @media (prefers-color-scheme: light) {
+      .plate { fill: #f3f0ff; }
+      .rear { fill: #aea2e5; }
+      .shadow { fill: #6551ba; }
+      .face { fill: #211e2e; }
+    }
+  </style>
+  <rect class="plate" width="64" height="64" rx="14" fill="#100d1a"/>
+  <path d="M18 14H48V20L27 41H47L40 48H13V42L35 20H12Z" class="rear" transform="translate(6 6)" fill="#5037ba"/>
+  <path d="M18 14H48V20L27 41H47L40 48H13V42L35 20H12Z" class="shadow" transform="translate(3 3)" fill="#8b73ff"/>
+  <path d="M18 14H48V20L27 41H47L40 48H13V42L35 20H12Z" class="face" fill="#dad4ff"/>
+</svg>

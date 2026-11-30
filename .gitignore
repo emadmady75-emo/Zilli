@@ -1,0 +1,14 @@
+node_modules/
+.next/
+.next-local/
+.mared-local/
+data/
+out/
+.env*
+!.env.local.example
+*.tsbuildinfo
+next-env.d.ts
+playwright-report/
+test-results/
+supabase/.temp/
+supabase/.branches/
