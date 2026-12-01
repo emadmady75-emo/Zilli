@@ -6,6 +6,10 @@ import { MAX_AUDIO_BYTES } from './client.ts';
 
 type Language = 'ar' | 'en';
 type Gender = 'male' | 'female';
+type ServerVoiceProvider = 'gemini_tts' | 'elevenlabs' | 'edge_tts';
+export type VoiceProvider = ServerVoiceProvider | 'browser_fallback';
+type VoiceAudio = { blob: Blob; provider?: ServerVoiceProvider };
+const SPEAK_TIMEOUT_MS = 18_000; // Allow the ~15s server waterfall to finish, with room for transfer.
 export type VoiceIssue = 'microphone' | 'unsupported' | 'recording' | 'clip' | 'transcribe' | 'private' | 'setup' | 'reply' | 'playback';
 export class VoiceClientError extends Error {
   readonly code: VoiceIssue;
@@ -126,14 +130,20 @@ export function spokenText(text: string) {
     .replace(/\s+/gu, ' ').trim();
 }
 
-export async function requestVoiceAudio(text: string, language: Language, companionGender: Gender, parent: AbortSignal, request = fetch): Promise<Blob | null> {
+export async function requestVoiceAudio(text: string, language: Language, companionGender: Gender, parent: AbortSignal, request = fetch): Promise<VoiceAudio | null> {
   if (isPrivateSpeech(text)) throw new VoiceClientError('private');
-  return bounded(8_000, parent, async signal => {
+  return bounded(SPEAK_TIMEOUT_MS, parent, async signal => {
     const response = await request('/api/voice/speak', { ...json({ text, language, companionGender }), signal });
     if (response.status === 401 || response.status === 403) throw new VoiceClientError('playback');
-    if (!response.ok || !response.headers.get('Content-Type')?.startsWith('audio/')) return null;
-    const audio = await response.blob();
-    return audio.size ? audio : null;
+    const mime = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+    if (!response.ok || (mime !== 'audio/wav' && mime !== 'audio/mpeg')) return null;
+    const blob = await response.blob();
+    if (!blob.size) return null;
+    const provider = response.headers.get('X-Zilli-TTS-Provider');
+    return {
+      blob: blob.type === mime ? blob : blob.slice(0, blob.size, mime),
+      provider: provider === 'gemini_tts' || provider === 'elevenlabs' || provider === 'edge_tts' ? provider : undefined,
+    };
   });
 }
 

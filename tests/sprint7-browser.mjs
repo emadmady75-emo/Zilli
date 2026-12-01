@@ -99,6 +99,7 @@ try{
   }
   assert.ok(entries.every(x=>x?.content.includes('garden plan')));
   const spoken=requests.filter(x=>x.messages[0].content.includes('VOICE CALL MODE'));
+  assert.ok(spoken.length>0&&spoken.every(turn=>turn.max_tokens===180));
   assert.equal(spoken.length,2);for(const x of spoken){assert.match(x.messages[0].content,/Working on a garden plan/);assert.match(x.messages[0].content,/Africa\/Cairo/);}
   const replay=await submit({...payload,content:'Let us review the garden on Tuesday.',messageId:messageIds[0]});
   assert.equal(replay.find(x=>x.type==='done')?.data.id,entries[0].id);

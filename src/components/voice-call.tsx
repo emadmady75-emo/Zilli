@@ -4,7 +4,7 @@ import { AudioLines, Captions, Hand, Mic, MicOff, Phone, PhoneOff, Play, Square,
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AvatarArt, auraStyle } from './companion-stage';
 import { initialCallState, VoiceCallSession, type CallCaption, type CallState } from '@/lib/voice/client-call';
-import type { VoiceIssue } from '@/lib/voice/client-api';
+import type { VoiceIssue, VoiceProvider } from '@/lib/voice/client-api';
 import type { Aura, Avatar } from '@/lib/preferences';
 import type { Message } from '@/lib/supabase/types';
 import styles from './voice-call.module.css';
@@ -29,6 +29,7 @@ const COPY = {
     playbackReady: 'Tap to hear the reply', play: 'Play reply',
     auto: 'Auto-listen', manual: 'Manual mode', automaticHint: 'Pause when you’re done and your message will send.',
     mute: 'Mute mic', captions: 'Captions', captionsEmpty: 'Captions will appear here as you talk.',
+    voiceEngine: 'Voice engine',
     you: 'You', sources: 'Sources', elapsed: 'Call duration', controls: 'Call controls',
   },
   ar: {
@@ -39,9 +40,16 @@ const COPY = {
     playbackReady: 'اضغط عشان تسمع الرد', play: 'شغّل الرد',
     auto: 'استماع تلقائي', manual: 'وضع يدوي', automaticHint: 'لما تخلص كلام، اسكت شوية عشان رسالتك تتبعت.',
     mute: 'كتم الميكروفون', captions: 'الترجمة', captionsEmpty: 'الكلام هيظهر هنا أثناء المكالمة.',
+    voiceEngine: 'مصدر الصوت',
     you: 'أنت', sources: 'المصادر', elapsed: 'مدة المكالمة', controls: 'أدوات المكالمة',
   },
 } as const;
+const PROVIDER_LABELS: Record<VoiceProvider, { en: string; ar: string }> = {
+  gemini_tts: { en: 'Gemini TTS', ar: 'Gemini TTS' },
+  elevenlabs: { en: 'ElevenLabs', ar: 'ElevenLabs' },
+  edge_tts: { en: 'Edge TTS', ar: 'Edge TTS' },
+  browser_fallback: { en: 'Browser voice', ar: 'صوت المتصفح' },
+};
 const ISSUES: Record<VoiceIssue, { en: string; ar: string }> = {
   microphone: { en: 'Couldn’t access the microphone. Check your browser permission and try again.', ar: 'مقدرناش نستخدم الميكروفون. راجع إذن المتصفح وجرّب تاني.' },
   unsupported: { en: 'Voice calls need a supported browser and a secure connection.', ar: 'المكالمات محتاجة متصفح بيدعم الصوت واتصال آمن.' },
@@ -195,7 +203,13 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
         {active && <>
           {captions && <div className={styles.captions} aria-label={copy.captions} role="region" tabIndex={0}>
             <div role="status">
-              {caption ? <><strong><bdi>{caption.role === 'user' ? copy.you : name}</bdi></strong><p dir="auto">{caption.text}</p></> : <p>{copy.captionsEmpty}</p>}
+              {caption ? <>
+                <strong><bdi>{caption.role === 'user' ? copy.you : name}</bdi></strong>
+                {caption.role === 'assistant' && state.provider && <small className={styles.provider} title={copy.voiceEngine}>
+                  <bdi>{PROVIDER_LABELS[state.provider][language]}</bdi>
+                </small>}
+                <p dir="auto">{caption.text}</p>
+              </> : <p>{copy.captionsEmpty}</p>}
             </div>
             {!!caption?.sources?.length && <ul aria-label={copy.sources}>
               {caption.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer"><bdi>{source.title}</bdi></a></li>)}

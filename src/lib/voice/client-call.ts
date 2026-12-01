@@ -1,5 +1,5 @@
 import { createVad, MAX_AUDIO_BYTES, MAX_RECORDING_MS, recorderMime, rms } from './client.ts';
-import { isPrivateSpeech, requestCallSummary, requestTranscription, requestVoiceAudio, requestVoiceReply, spokenText, VoiceClientError, type VoiceIssue } from './client-api.ts';
+import { isPrivateSpeech, requestCallSummary, requestTranscription, requestVoiceAudio, requestVoiceReply, spokenText, VoiceClientError, type VoiceIssue, type VoiceProvider } from './client-api.ts';
 import type { Source } from '../ai/live-search.ts';
 import type { Message } from '../supabase/types.ts';
 
@@ -10,6 +10,7 @@ export type CallState = {
   muted: boolean;
   recording: boolean;
   needsPlaybackTap?: boolean;
+  provider?: VoiceProvider;
   startedAt: number | null;
   issue?: VoiceIssue;
 };
@@ -261,7 +262,7 @@ export class VoiceCallSession {
       this.completed++;
       onCaption({ role: 'assistant', text, sources });
       stage = 'playback';
-      this.update({ phase: 'speaking' });
+      this.update({ phase: 'speaking', provider: undefined });
       const readable = spokenText(text);
       if (!readable) return;
       const playback = await requestVoiceAudio(readable, language, gender, signal).catch(error => {
@@ -271,8 +272,12 @@ export class VoiceCallSession {
       });
       signal.throwIfAborted();
       if (playback) {
-        try { await this.play(playback, signal); return; }
-        catch { signal.throwIfAborted(); this.clearPlayer(); }
+        try { await this.play(playback.blob, playback.provider, signal); return; }
+        catch {
+          signal.throwIfAborted();
+          this.clearPlayer();
+          this.update({ provider: undefined, needsPlaybackTap: false });
+        }
       }
       await this.synthesize(readable, signal);
     } catch (error) {
@@ -286,20 +291,23 @@ export class VoiceCallSession {
     }
   }
 
-  private play(blob: Blob, signal: AbortSignal): Promise<void> {
+  private play(blob: Blob, provider: VoiceProvider | undefined, signal: AbortSignal): Promise<void> {
     const { audio } = this.options;
     this.objectUrl = URL.createObjectURL(blob);
     audio.src = this.objectUrl;
     return waitForPlayback(signal, finish => {
+      let active = true;
+      const playing = () => this.update({ provider });
       const ended = () => finish();
       const failed = () => finish(new VoiceClientError('playback'));
+      audio.addEventListener('playing', playing, { once: true });
       audio.addEventListener('ended', ended);
       audio.addEventListener('error', failed);
       const attempt = (retry: boolean) => {
         // Don't await resume: a route/suspension can leave that pending or lose the gesture.
         void this.context?.resume().catch(() => {});
         void audio.play().catch(error => {
-          if (signal.aborted) return;
+          if (!active || signal.aborted) return;
           if (!retry && error?.name === 'NotAllowedError') {
             this.playbackGesture = () => attempt(true);
             this.update({ needsPlaybackTap: true });
@@ -308,7 +316,9 @@ export class VoiceCallSession {
       };
       attempt(false);
       return () => {
+        active = false;
         this.playbackGesture = undefined;
+        audio.removeEventListener('playing', playing);
         audio.removeEventListener('ended', ended);
         audio.removeEventListener('error', failed);
       };
@@ -325,10 +335,11 @@ export class VoiceCallSession {
       voices.find(voice => voice.lang.toLowerCase().split(/[-_]/)[0] === this.options.language) ?? null;
     this.browserSpeaking = true;
     return waitForPlayback(signal, finish => {
+      utterance.onstart = () => this.update({ provider: 'browser_fallback' });
       utterance.onend = () => { this.browserSpeaking = false; finish(); };
       utterance.onerror = () => { this.browserSpeaking = false; finish(new VoiceClientError('playback')); };
       synth.speak(utterance);
-      return () => { utterance.onend = utterance.onerror = null; };
+      return () => { utterance.onstart = utterance.onend = utterance.onerror = null; };
     });
   }
 
@@ -336,7 +347,10 @@ export class VoiceCallSession {
     const { audio } = this.options;
     audio.pause();
     if (audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
-    if (this.objectUrl) { URL.revokeObjectURL(this.objectUrl); this.objectUrl = undefined; }
+    // Keep the URL attached through playback and autoplay retries; release it only after detaching.
+    const url = this.objectUrl;
+    this.objectUrl = undefined;
+    if (url) URL.revokeObjectURL(url);
     if (this.browserSpeaking) { this.browserSpeaking = false; window.speechSynthesis?.cancel(); }
   }
 

@@ -1,5 +1,6 @@
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
-import { guardVoicePost, isVoiceLanguage, mediaType, readVoiceBody, voiceHeaders, voiceIssue, voiceJson } from './request.ts';
+import { geminiSpeech, resolveGeminiTtsModel } from './gemini-tts.ts';
+import { guardVoicePost, isVoiceLanguage, mediaType, readVoiceBody, voiceHeaders, voiceIssue } from './request.ts';
 import type { VoiceEnvironment, VoiceFetcher, VoiceLanguage, VoiceOwner } from './request.ts';
 import { sanitizeSpeechText } from './speech-text.ts';
 
@@ -20,7 +21,14 @@ const edgeVoices = {
 } as const;
 const elevenDefaults = {female:'OZ0L6eISlOejga3XjDFt', male:'gOupLcAkjEnguROwi4oS'};
 const maxAudioBytes = 4 * 1024 * 1024;
-const fallback = () => voiceJson({fallback:'browser_speech'});
+const totalBudgetMs = 13_000;
+const elevenBudgetMs = 2_500;
+const geminiBudgetMs = 8_500;
+const edgeReserveMs = 2_000;
+const providerHeaders = (provider: 'elevenlabs' | 'gemini_tts' | 'edge_tts' | 'browser_fallback') => ({
+  ...voiceHeaders, 'X-Zilli-TTS-Provider':provider,
+});
+const fallback = () => Response.json({fallback:'browser_speech'}, {headers:providerHeaders('browser_fallback')});
 
 async function abortable<T>(signal: AbortSignal, run: () => Promise<T>) {
   signal.throwIfAborted();
@@ -37,10 +45,24 @@ async function abortable<T>(signal: AbortSignal, run: () => Promise<T>) {
   }
 }
 
-function deadline(parent: AbortSignal, timeoutMs: number) {
+const speechTimeout = () => new DOMException('Speech deadline exceeded', 'TimeoutError');
+
+function deadline(parent: AbortSignal, endsAt: number) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new DOMException('Speech deadline exceeded', 'TimeoutError')), timeoutMs);
+  const timer = setTimeout(() => controller.abort(speechTimeout()), Math.max(0, Math.ceil(endsAt - performance.now())));
   return {signal:AbortSignal.any([parent, controller.signal]), clear:() => clearTimeout(timer)};
+}
+
+async function attemptBefore(parent: AbortSignal, endsAt: number, run: (signal: AbortSignal) => Promise<Audio>) {
+  if (performance.now() >= endsAt) throw speechTimeout();
+  const attempt = deadline(parent, endsAt);
+  try {
+    const result = await abortable(attempt.signal, () => run(attempt.signal));
+    if (performance.now() >= endsAt) throw speechTimeout();
+    return result;
+  } finally {
+    attempt.clear();
+  }
 }
 
 async function collectAudio(stream: AsyncIterable<Uint8Array>): Promise<Audio> {
@@ -121,10 +143,12 @@ async function elevenSpeech(input: Speech, key: string, env: VoiceEnvironment, f
   return collectAudio(readAudioStream(response.body));
 }
 
-export function createSpeakHandler({owner, env = process.env, edge = createEdgeRenderer(), fetcher = fetch, timeoutMs = 5000}: {
+export function createSpeakHandler({owner, env = process.env, edge = createEdgeRenderer(), fetcher = fetch, timeoutMs = totalBudgetMs}: {
   owner: VoiceOwner; env?: VoiceEnvironment; edge?: EdgeRenderer; fetcher?: VoiceFetcher; timeoutMs?: number;
 }) {
-  const audioResponse = (audio: Audio) => new Response(audio, {headers:{...voiceHeaders, 'Content-Type':'audio/mpeg'}});
+  const audioResponse = (audio: Audio, provider: 'elevenlabs' | 'gemini_tts' | 'edge_tts') => new Response(audio, {
+    headers:{...providerHeaders(provider), 'Content-Type':provider === 'gemini_tts' ? 'audio/wav' : 'audio/mpeg'},
+  });
   return guardVoicePost(owner, env, async request => {
     if (mediaType(request.headers.get('content-type')) !== 'application/json') return voiceIssue('invalid', 415);
     let input: Partial<Speech> | null;
@@ -144,27 +168,39 @@ export function createSpeakHandler({owner, env = process.env, edge = createEdgeR
     if (!/[\p{L}\p{N}]/u.test(text)) return new Response(null, {status:204, headers:voiceHeaders});
     if (env.VOICE_TTS_PROVIDER === 'browser' || request.signal.aborted) return fallback();
 
-    // At most five seconds of provider work, not five seconds per provider.
-    const total = deadline(request.signal, timeoutMs);
+    // All attempts share one absolute end time. Remote speech may not run into Edge's reserve.
+    const endsAt = performance.now() + timeoutMs;
+    const scaled = (ms: number) => Math.min(ms, ms * timeoutMs / totalBudgetMs);
+    const edgeStartBy = endsAt - scaled(edgeReserveMs);
+    const speech = {text, language, companionGender};
+    const edgeOnly = env.VOICE_TTS_PROVIDER === 'edge';
     try {
       const key = env.ELEVENLABS_API_KEY?.trim();
-      if (key && env.VOICE_TTS_PROVIDER !== 'edge') {
-        const paid = deadline(total.signal, Math.ceil(timeoutMs / 2));
+      if (key && !edgeOnly) {
         try {
-          const audio = await abortable(paid.signal, () => elevenSpeech({text, language, companionGender}, key, env, fetcher, paid.signal));
-          return audioResponse(audio);
+          const audio = await attemptBefore(request.signal, Math.min(edgeStartBy, performance.now() + scaled(elevenBudgetMs)),
+            signal => elevenSpeech(speech, key, env, fetcher, signal));
+          return audioResponse(audio, 'elevenlabs');
         } catch {
-          // A paid provider failure still leaves the remainder of the deadline for Edge.
-        } finally {
-          paid.clear();
+          // A paid provider failure leaves time for the next provider.
         }
       }
-      const audio = await abortable(total.signal, () => edge({text, voice:edgeVoices[language][companionGender]}, total.signal));
-      if (audio.byteLength > 0 && audio.byteLength <= maxAudioBytes) return audioResponse(audio);
+      const geminiKey = env.GEMINI_API_KEY?.trim();
+      const geminiModel = resolveGeminiTtsModel(env.GEMINI_TTS_MODEL);
+      if (geminiKey && geminiModel && !edgeOnly) {
+        try {
+          const audio = await attemptBefore(request.signal, Math.min(edgeStartBy, performance.now() + scaled(geminiBudgetMs)),
+            signal => geminiSpeech(speech, geminiKey, geminiModel, fetcher, signal, maxAudioBytes));
+          return audioResponse(audio, 'gemini_tts');
+        } catch {
+          // Unavailable Gemini audio still allows Edge if time remains.
+        }
+      }
+      const audio = await attemptBefore(request.signal, endsAt,
+        signal => edge({text, voice:edgeVoices[language][companionGender]}, signal));
+      if (audio.byteLength > 0 && audio.byteLength <= maxAudioBytes) return audioResponse(audio, 'edge_tts');
     } catch {
       // Deliberately do not surface provider errors, text or credentials.
-    } finally {
-      total.clear();
     }
     return fallback();
   });

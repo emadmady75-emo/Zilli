@@ -1,4 +1,4 @@
-# ظلّي | Zilli · Sprint 7
+# ظلّي | Zilli · Sprint 7.5
 
 Arabic-first companion PWA with streaming chat, a user-editable Memory Mirror, and opt-in Pulse. Chat data is never cached by the service worker.
 
@@ -52,7 +52,9 @@ For Sprint 6 on an existing Sprint 5 project, apply `013_personality_tuner.sql` 
 
 For an existing Sprint 6 hosted project, apply **only** `supabase/migrations/015_voice_calls.sql` before deploying Sprint 7. Do not rerun the combined bootstrap on that project. Local preview applies the new migration automatically. The call uses `GROQ_API_KEY` for transcription and `SUPABASE_SERVICE_ROLE_KEY` server-side for trusted summary writes. The optional ElevenLabs variables are not required.
 
-Voice calls start only after the mic permission gesture. Auto uses pauses; Manual works better in noise. The call pauses recording during playback. It sends short audio clips (at most 30 seconds and 3.5 MB) to Groq; audio is not kept by the app, but transcript messages and completed summary cards are. Summary generation needs two usable exchanges; vault and session-only live-search answers are omitted. `VOICE_TTS_PROVIDER=browser` disables server synthesis, and `edge` skips the optional ElevenLabs provider. Exercise both Safari on a physical iPhone and desktop Chrome over HTTPS before calling the release verified.
+Voice calls start only after the mic permission gesture. Auto sends after 1.1 seconds of silence; Manual works better in noise. The call pauses recording during playback. It sends short audio clips (at most 30 seconds and 3.5 MB) to Groq; audio is not kept by the app, but transcript messages and completed summary cards are. Summary generation needs two usable exchanges; vault and session-only live-search answers are omitted.
+
+Sprint 7.5 requires no new migration. TTS uses the existing `GEMINI_API_KEY` with Egyptian Arabic delivery instructions and PCM-to-WAV playback. If explicitly configured, ElevenLabs goes first; Edge and browser speech are fallbacks. Turn on Captions to see which engine started playback. `VOICE_TTS_PROVIDER=edge` forces Edge before browser; `browser` disables server synthesis. The requested default `gemini-2.5-flash-preview-tts` is scheduled to shut down on December 18, 2026; before then, set `GEMINI_TTS_MODEL=gemini-3.8-flash-lite-tts` on the server and verify in preview. Exercise both Safari on a physical iPhone and desktop Chrome over HTTPS before calling the release verified.
 
 Under **Authentication → URL Configuration**, set **Site URL** to `http://localhost:3000` for local-only setup and add the exact redirect `http://localhost:3000/auth/callback`. If email confirmation is enabled, the app uses a PKCE callback: open the confirmation link in the same browser profile that signed up. For a deployment, set the permanent HTTPS origin in both Supabase and `MARED_APP_URL`; don't accept arbitrary wildcard redirects.
 

@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVad, recorderMime, rms } from '../src/lib/voice/client.ts';
 
-test('VAD captures the first loud frame and sends only after 1.5 seconds of quiet', () => {
+test('VAD captures the first loud frame and sends at exactly 1100 ms of quiet', () => {
   const vad = createVad();
   assert.equal(vad.sample(.002, 0), undefined);
   assert.equal(vad.sample(.05, 10), 'start');
   for (let t = 30; t <= 130; t += 20) assert.equal(vad.sample(.05, t), undefined);
   assert.equal(vad.sample(.02, 200), undefined); // quiet syllable still counts as speech
-  assert.equal(vad.sample(.002, 1699), undefined);
-  assert.equal(vad.sample(.002, 1700), 'send');
+  assert.equal(vad.sample(.002, 1299), undefined);
+  assert.equal(vad.sample(.002, 1300), 'send');
 });
 
 test('VAD discards a transient without transcribing it', () => {

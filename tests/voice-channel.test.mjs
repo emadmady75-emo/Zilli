@@ -12,7 +12,11 @@ test('voice prompts stay spoken alongside Cairo time, hot memory and the tuner',
   const clock=exactLocalTime('Africa/Cairo','2026-12-01T10:00:00Z',new Date('2026-12-01T10:00:00Z'));
   const prompt=soul(partner,false,{bio_summary:'مستشار تقني'},clock,{mood:45,honesty:65,replyLength:97},{channel:'voice_call'});
   assert.match(prompt,/VOICE CALL MODE/);
-  assert.match(prompt,/1 to 3 short spoken sentences/);
+  assert.match(prompt,/^ACTIVE CHANNEL: LIVE TWO-WAY VOICE CALL\./);
+  assert.match(prompt,/NEVER say you only communicate via text/);
+  assert.match(prompt,/NEVER claim.+imagining hearing you/);
+  assert.match(prompt,/1 to 2 short.*spoken sentences/);
+  assert.match(prompt,/35 words/);
   assert.match(prompt,/No Markdown.*raw URLs/);
   assert.match(prompt,/Egyptian Arabic/);
   assert.match(prompt,/Africa\/Cairo/);

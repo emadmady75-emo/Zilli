@@ -4,7 +4,7 @@ const START_RMS = .027;
 const SPEECH_RMS = .014;
 const CONFIRM_MS = 80;
 const BLIP_MS = 250;
-const SILENCE_MS = 1_500;
+const SILENCE_MS = 1_100;
 
 type VadAction = 'start' | 'send' | 'discard';
 

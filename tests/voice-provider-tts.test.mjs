@@ -24,19 +24,196 @@ function harness(overrides = {}) {
   });
   return {handle,calls};
 }
-async function checkAudio(response) {
+async function checkAudio(response, provider = 'edge_tts') {
   assert.equal(response.status,200);
+  assert.equal(response.headers.get('X-Zilli-TTS-Provider'),provider);
   assert.equal(response.headers.get('content-type'),'audio/mpeg');
   assert.equal(response.headers.get('cache-control'),'private, no-store');
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()),mp3());
 }
 async function checkJson(response,status,body) {
   assert.equal(response.status,status);
+  assert.equal(response.headers.get('X-Zilli-TTS-Provider'),body.fallback === 'browser_speech' ? 'browser_fallback' : null);
   assert.match(response.headers.get('content-type'),/^application\/json/);
   assert.equal(response.headers.get('cache-control'),'private, no-store');
   assert.deepEqual(await response.json(),body);
 }
 const fallback = {fallback:'browser_speech'};
+const providerHeader = 'X-Zilli-TTS-Provider';
+const pcm = Buffer.from([0x01,0x80,0xff,0x7f]);
+const geminiAudio = (data = pcm.toString('base64'), mimeType = 'audio/L16;codec=pcm;rate=24000') => Response.json({
+  candidates:[{content:{parts:[{inlineData:{mimeType,data}}]},finishReason:'STOP'}],
+});
+
+test('Gemini sends the appropriate voice and speaking directions and returns a playable PCM WAV', async () => {
+  for (const [language,companionGender,text,voice,direction] of [
+    ['ar','female','مفيش صوت يا عمده','Aoede',/Egyptian Arabic.*tanween/s],
+    ['en','male','We can talk','Puck',/natural.*English/is],
+  ]) {
+    const sent = [];
+    const {handle,calls} = harness({env:{GEMINI_API_KEY:'fixture-gemini'}, fetcher:async (...args) => {
+      sent.push(args);
+      return geminiAudio();
+    }});
+    const response = await handle(request({language,companionGender,text:`**${text}** 💬`}));
+    assert.equal(response.headers.get(providerHeader),'gemini_tts');
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type'),'audio/wav');
+    assert.equal(response.headers.get('cache-control'),'private, no-store');
+    assert.deepEqual(calls,[]);
+    assert.equal(sent.length,1);
+    const [url,init] = sent[0];
+    assert.equal(String(url),'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent');
+    assert.equal(init.method,'POST');
+    assert.equal(init.redirect,'error');
+    assert.equal(new Headers(init.headers).get('x-goog-api-key'),'fixture-gemini');
+    const {contents,generationConfig} = JSON.parse(init.body);
+    assert.deepEqual(generationConfig.responseModalities,['AUDIO']);
+    assert.equal(generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,voice);
+    assert.match(contents[0].parts[0].text,direction);
+    assert.ok(contents[0].parts[0].text.endsWith(`\n\n${text}`));
+    const wav = Buffer.from(await response.arrayBuffer());
+    assert.equal(wav.length,44 + pcm.length);
+    assert.equal(wav.toString('ascii',0,4),'RIFF');
+    assert.equal(wav.readUInt32LE(4),wav.length - 8);
+    assert.equal(wav.toString('ascii',8,16),'WAVEfmt ');
+    assert.equal(wav.readUInt32LE(16),16);
+    assert.equal(wav.readUInt16LE(20),1);
+    assert.equal(wav.readUInt16LE(22),1);
+    assert.equal(wav.readUInt32LE(24),24000);
+    assert.equal(wav.readUInt32LE(28),48000);
+    assert.equal(wav.readUInt16LE(32),2);
+    assert.equal(wav.readUInt16LE(34),16);
+    assert.equal(wav.toString('ascii',36,40),'data');
+    assert.equal(wav.readUInt32LE(40),pcm.length);
+    assert.deepEqual(wav.subarray(44),pcm);
+  }
+});
+
+test('the server model override uses Gemini 3.8 structured style and explicitly asks for raw PCM', async () => {
+  const model = 'gemini-3.8-flash-lite-tts';
+  const sent = [];
+  const {handle} = harness({env:{GEMINI_API_KEY:'fixture', GEMINI_TTS_MODEL:model}, fetcher:async (...args) => {
+    sent.push(args);
+    return geminiAudio();
+  }});
+  const response = await handle(request(sample));
+  assert.equal(response.headers.get(providerHeader),'gemini_tts');
+  assert.equal(sent.length,1);
+  const [url,init] = sent[0];
+  assert.equal(String(url),`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`);
+  const {contents,generationConfig} = JSON.parse(init.body);
+  assert.equal(contents[0].parts[0].text,sample.text);
+  assert.match(contents[0].parts[0].speechMetadata.style,/Egyptian Arabic.*tanween/);
+  assert.deepEqual(generationConfig.responseFormat.audio,{mimeType:'AUDIO_L16',sampleRate:24000});
+});
+
+test('Gemini timeout cancels a stalled body and still leaves Edge a live signal', async () => {
+  let geminiSignal;
+  let bodyCancelled = false;
+  let edgeStarted = false;
+  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, timeoutMs:150,
+    fetcher:async (_url,{signal}) => {
+      geminiSignal = signal;
+      return new Response(new ReadableStream({cancel(){bodyCancelled = true;}}), {
+        headers:{'content-type':'application/json'},
+      });
+    },
+    edge:async (_input,signal) => {
+      assert.equal(signal.aborted,false);
+      edgeStarted = true;
+      return mp3();
+    },
+  });
+  await checkAudio(await handle(request()),'edge_tts');
+  assert.equal(geminiSignal.aborted,true);
+  assert.equal(bodyCancelled,true);
+  assert.equal(edgeStarted,true);
+});
+
+test('a hung ElevenLabs attempt still allows a Gemini attempt before Edge', async () => {
+  const urls = [];
+  let elevenSignal;
+  const {handle,calls} = harness({env:{ELEVENLABS_API_KEY:'fixture',GEMINI_API_KEY:'fixture'}, timeoutMs:150,
+    fetcher:async (url,{signal}) => {
+      urls.push(new URL(url).hostname);
+      if (urls.length === 1) {
+        elevenSignal = signal;
+        return new Promise(()=>{});
+      }
+      assert.equal(signal.aborted,false);
+      return geminiAudio();
+    },
+  });
+  assert.equal((await handle(request())).headers.get(providerHeader),'gemini_tts');
+  assert.equal(elevenSignal.aborted,true);
+  assert.deepEqual(urls,['api.elevenlabs.io','generativelanguage.googleapis.com']);
+  assert.deepEqual(calls,[]);
+});
+
+test('rejects malformed or misleading Gemini audio and falls through without leaking provider details', async () => {
+  for (const fake of [
+    () => new Response('private Gemini error',{status:429}),
+    () => new Response('{malformed',{headers:{'content-type':'application/json'}}),
+    () => Response.json({candidates:[]}),
+    () => geminiAudio('A!=='),
+    () => geminiAudio(''),
+    () => geminiAudio('AQ=='), // one byte is not a PCM sample
+    () => geminiAudio(undefined,'audio/mpeg'),
+    () => geminiAudio(undefined,'audio/L16;rate=24000;channels=2'),
+    () => geminiAudio(undefined,'audio/L16;rate=24000=bad'),
+  ]) {
+    const {handle,calls} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => fake()});
+    await checkAudio(await handle(request()));
+    assert.deepEqual(calls.map(([kind]) => kind),['edge']);
+  }
+  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => new Response('private Gemini error',{status:500}),
+    edge:async () => {throw new Error('private Edge error');},
+  });
+  await checkJson(await handle(request()),200,fallback);
+});
+
+test('uses the rate from valid PCM metadata', async () => {
+  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => geminiAudio(undefined,'audio/pcm;rate=16000')});
+  const response = await handle(request());
+  assert.equal(response.headers.get(providerHeader),'gemini_tts');
+  const wav = Buffer.from(await response.arrayBuffer());
+  assert.equal(wav.readUInt32LE(24),16000);
+  assert.equal(wav.readUInt32LE(28),32000);
+});
+
+test('Gemini never returns a WAV over 4 MiB including its header', async () => {
+  const limit = 4 * 1024 * 1024;
+  const bodyAtLimit = geminiAudio(Buffer.alloc(limit - 44).toString('base64'));
+  const bodyOverLimit = geminiAudio(Buffer.alloc(limit - 42).toString('base64'));
+  const replies = [bodyAtLimit,bodyOverLimit];
+  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => replies.shift()});
+  const response = await handle(request());
+  assert.equal(response.headers.get(providerHeader),'gemini_tts');
+  assert.equal((await response.arrayBuffer()).byteLength,limit);
+  await checkAudio(await handle(request()));
+});
+
+test('Gemini cancels a streamed oversized response even when the advertised length is small', async () => {
+  let chunks = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(1024 * 1024).fill(32);
+  const response = new Response(new ReadableStream({
+    pull(controller){ chunks++; controller.enqueue(chunk); },
+    cancel(){ cancelled = true; },
+  }), {headers:{'content-type':'application/json','content-length':'1'}});
+  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => response});
+  await checkAudio(await handle(request()));
+  assert.equal(cancelled,true);
+  assert.ok(chunks >= 6 && chunks <= 7);
+});
+
+test('an invalid Gemini model override skips Gemini rather than sending a request', async () => {
+  const {handle,calls} = harness({env:{GEMINI_API_KEY:'fixture', GEMINI_TTS_MODEL:'gemini-3.8-flash-lite-tts?foo/bar'}});
+  const response = await handle(request());
+  assert.equal(response.headers.get(providerHeader),'edge_tts');
+  assert.deepEqual(calls.map(([kind]) => kind),['edge']);
+});
 
 test('selects the four Edge voices and sends natural plain text', async () => {
   const {handle,calls} = harness();
@@ -57,9 +234,9 @@ test('cleans tables, code fences, links, emojis and bare domains for spoken play
 });
 
 test('uses ElevenLabs first with a configured voice and does not call Edge on success', async () => {
-  const env = {ELEVENLABS_API_KEY:'not-a-real-key', ELEVENLABS_VOICE_ID_AR_MALE:'fixtureVoiceId000001'};
+  const env = {ELEVENLABS_API_KEY:'not-a-real-key', ELEVENLABS_VOICE_ID_AR_MALE:'fixtureVoiceId000001', GEMINI_API_KEY:'fixture'};
   const {handle,calls} = harness({env});
-  await checkAudio(await handle(request({...sample, companionGender:'male'})));
+  await checkAudio(await handle(request({...sample, companionGender:'male'})),'elevenlabs');
   assert.equal(calls.length,1);
   const [kind,url,init] = calls[0];
   assert.equal(kind,'eleven');
@@ -70,9 +247,9 @@ test('uses ElevenLabs first with a configured voice and does not call Edge on su
 
 test('uses current ElevenLabs Infinity voices when only a key is configured', async () => {
   const {handle,calls} = harness({env:{ELEVENLABS_API_KEY:'fixture'}});
-  await checkAudio(await handle(request()));
+  await checkAudio(await handle(request()),'elevenlabs');
   assert.match(String(calls[0][1]),/\/OZ0L6eISlOejga3XjDFt\?/);
-  await checkAudio(await handle(request({...sample, companionGender:'male'})));
+  await checkAudio(await handle(request({...sample, companionGender:'male'})),'elevenlabs');
   assert.match(String(calls[1][1]),/\/gOupLcAkjEnguROwi4oS\?/);
 });
 
@@ -104,21 +281,24 @@ test('reserves time for Edge when ElevenLabs hangs and returns JSON on failure',
   await checkJson(await harness({edge:async()=>new Uint8Array()}).handle(request()),200,fallback);
 });
 
-test('administrator can opt out of server TTS or the paid provider', async () => {
-  const browserOnly = harness({env:{VOICE_TTS_PROVIDER:'browser',ELEVENLABS_API_KEY:'fixture'}});
+test('administrator can override both remote providers with browser-only or Edge-only speech', async () => {
+  const keys = {ELEVENLABS_API_KEY:'fixture',GEMINI_API_KEY:'fixture'};
+  const browserOnly = harness({env:{...keys,VOICE_TTS_PROVIDER:'browser'}});
   await checkJson(await browserOnly.handle(request()),200,fallback);
   assert.deepEqual(browserOnly.calls,[]);
-  const edgeOnly = harness({env:{VOICE_TTS_PROVIDER:'edge',ELEVENLABS_API_KEY:'fixture'}});
+  const edgeOnly = harness({env:{...keys,VOICE_TTS_PROVIDER:'edge'}});
   await checkAudio(await edgeOnly.handle(request()));
   assert.deepEqual(edgeOnly.calls.map(([kind])=>kind),['edge']);
 });
 
 test('does not call a second provider after the request is cancelled', async () => {
   const cancelled = new AbortController();
-  const {handle,calls} = harness({env:{ELEVENLABS_API_KEY:'fixture'},
-    fetcher:async () => { cancelled.abort(); return new Promise(()=>{}); },
+  let callsToFetch = 0;
+  const {handle,calls} = harness({env:{ELEVENLABS_API_KEY:'fixture',GEMINI_API_KEY:'fixture'},
+    fetcher:async () => { callsToFetch++; cancelled.abort(); return new Promise(()=>{}); },
   });
   await checkJson(await handle(request(sample,{},cancelled.signal)),200,fallback);
+  assert.equal(callsToFetch,1);
   assert.deepEqual(calls,[]);
 });
 

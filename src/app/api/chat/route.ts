@@ -180,7 +180,8 @@ export async function POST(request:Request) {
         let reply='',mood:Mood='copilot';
         let sources:Source[]|undefined,suggestions:Source[]|undefined;
         let model:string|undefined,provider:string|undefined;
-        for await (const e of streamWaterfall(selected.configs,system,turns,signal,{live,groundedSystem,grounding:process.env.AI_GOOGLE_SEARCH==='on'||(process.env.AI_GOOGLE_SEARCH===undefined&&!!process.env.GEMINI_API_KEY?.trim()),recoverAfterOutput:true,reportModel:true})) {
+        const replyConfigs=voice?selected.configs.map(config=>({...config,maxOutputTokens:180})):selected.configs;
+        for await (const e of streamWaterfall(replyConfigs,system,turns,signal,{live,groundedSystem,grounding:process.env.AI_GOOGLE_SEARCH==='on'||(process.env.AI_GOOGLE_SEARCH===undefined&&!!process.env.GEMINI_API_KEY?.trim()),recoverAfterOutput:true,reportModel:true})) {
           if (e.type==='mood') {mood=e.mood;emit('mood',{mood});continue;}
           if (e.type==='sources') {sources=e.sources;suggestions=e.suggestions;continue;}
           if (e.type==='reset') {reply='';mood='copilot';sources=undefined;suggestions=undefined;emit('reset',{});continue;}

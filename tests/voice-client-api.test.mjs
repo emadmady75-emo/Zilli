@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { requestVoiceReply, requestTranscription, requestCallSummary, spokenText } from '../src/lib/voice/client-api.ts';
+import { requestVoiceReply, requestTranscription, requestVoiceAudio, requestCallSummary, spokenText } from '../src/lib/voice/client-api.ts';
 
 const signal = () => new AbortController().signal;
 const callId = '04757bdf-91d0-44e0-ab08-37e2ccc0ec35';
@@ -70,4 +70,51 @@ test('summary only surfaces a saved assistant message and accepts no-content res
 
 test('browser TTS reads plain labels, not markdown, emoji or url strings', () => {
   assert.equal(spokenText('## **Hello** 👋\n- [Weather](https://example.com) https://example.com/trace\n- Bye'), 'Hello Weather Bye');
+});
+
+test('speech audio retains the WAV or MP3 media type and only accepts known server providers', async () => {
+  for (const [contentType, mime, header, provider] of [
+    ['audio/wav; rate=24000', 'audio/wav', 'gemini_tts', 'gemini_tts'],
+    ['audio/mpeg', 'audio/mpeg', 'elevenlabs', 'elevenlabs'],
+    ['audio/mpeg', 'audio/mpeg', 'edge_tts', 'edge_tts'],
+    ['audio/mpeg', 'audio/mpeg', 'untrusted-provider', undefined],
+    ['audio/wav', 'audio/wav', 'browser_fallback', undefined], // Browser speech cannot be delivered as server audio.
+    ['audio/wav', 'audio/wav', null, undefined],
+  ]) {
+    const result = await requestVoiceAudio('Hi', 'en', 'female', signal(), async (url, options) => {
+      assert.equal(url, '/api/voice/speak');
+      assert.deepEqual(JSON.parse(options.body), { text: 'Hi', language: 'en', companionGender: 'female' });
+      const headers = new Headers({ 'Content-Type': contentType });
+      if (header) headers.set('X-Zilli-TTS-Provider', header);
+      return new Response('sample audio', { headers });
+    });
+    assert.equal(result?.blob?.type, mime);
+    assert.equal(result.provider, provider);
+    assert.equal(await result.blob.text(), 'sample audio');
+  }
+});
+
+test('unsupported, empty, or browser-fallback audio responses return no server audio', async () => {
+  for (const response of [
+    new Response('raw PCM', { headers: { 'Content-Type': 'audio/L16' } }),
+    new Response(null, { headers: { 'Content-Type': 'audio/wav' } }),
+    Response.json({ fallback: 'browser_speech' }, { headers: { 'X-Zilli-TTS-Provider': 'browser_fallback' } }),
+  ]) {
+    assert.equal(await requestVoiceAudio('Hi', 'en', 'female', signal(), async () => response), null);
+  }
+});
+
+test('speech fetch outlasts the 15-second server budget but remains bounded', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let transport;
+  const pending = requestVoiceAudio('Hi', 'en', 'female', signal(), async (_url, options) => {
+    transport = options.signal;
+    return new Promise((_, reject) => transport.addEventListener('abort', () => reject(transport.reason), { once: true }));
+  });
+  const rejected = assert.rejects(pending, { name: 'AbortError' });
+  t.mock.timers.tick(15_000);
+  assert.equal(transport.aborted, false);
+  t.mock.timers.tick(3_000);
+  assert.equal(transport.aborted, true);
+  await rejected;
 });

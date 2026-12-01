@@ -115,6 +115,7 @@ button.portrait:hover { border-color: var(--voice-soft); }
 .issue { margin-inline: auto; max-inline-size: 100%; color: #ffcede; text-align: center; font-size: .83rem; background: #4c1835; border: 1px solid #ff88ad4c; border-radius: 13px; padding: 7px 12px; }
 .captions { max-block-size: min(23dvh, 9rem); overflow: auto; overflow-wrap: anywhere; background: #0b0a16db; border: 1px solid #ffffff28; padding: 8px 12px; border-radius: 14px; line-height: 1.5; font-size: .87rem; }
 .captions strong { color: var(--voice-soft); font-size: .74rem; }
+.provider { display: inline-block; margin-inline-start: .5rem; padding-inline: .4rem; border: 1px solid #ffffff28; border-radius: 999px; color: #dcd4ff; font-size: .7rem; }
 .captions p { margin: 2px 0; }
 .captions ul { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 5px 0 0; padding: 0; list-style: none; }
 .captions a { color: #dcd4ff; text-decoration: underline; }

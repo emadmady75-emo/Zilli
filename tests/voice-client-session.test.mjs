@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { VoiceCallSession } from '../src/lib/voice/client-call.ts';
 
 function browser(t) {
   let pendingFrame, fetchPaths = [], recorders = [], analyserCount = 0, time = 1_000, level = 0, context, element = new EventTarget(), speechCalls = [], requestedPermissions = 0;
-  let playerReply = () => new Response(new Blob(['audio'],{type:'audio/mpeg'}));
+  let playerReply = () => new Response(new Blob(['audio'],{type:'audio/mpeg'}), {headers:{'X-Zilli-TTS-Provider':'edge_tts'}});
   const sessions = [];
   t.after(()=>sessions.forEach(session=>session.dispose()));
   const track = Object.assign(new EventTarget(), { enabled:true, stopped:false, stop() { this.stopped=true; } });
@@ -70,15 +71,18 @@ const options = (fixture, hooks={})=>({audio:fixture.element,language:'en',gende
   fixture.frame(1300,.08);
   for (let ms=1320;ms<=1400;ms+=20) fixture.frame(ms,.08);
   assert.equal(fixture.recorders.length,1);
-  fixture.frame(2900,.001);
+  fixture.frame(2500,.001);
   await waitFor(()=>fixture.element.playCalls.length===2);
+  const url=fixture.element.src;
+  assert.equal(resolveObjectURL(url)?.type,'audio/mpeg');
   assert.equal(fixture.track.enabled,false);
   assert.equal(states.at(-1).phase,'speaking');
   assert.equal(messages.length,2);
-  fixture.frame(2920,.1);
+  fixture.frame(2520,.1);
   assert.ok(levels.at(-1)>0);
   session.interrupt();
   assert.equal(fixture.element.paused,true);
+  assert.equal(resolveObjectURL(url),undefined);
   assert.equal(states.at(-1).phase,'listening');
   assert.equal(fixture.track.enabled,true);
   assert.equal(fixture.recorders.length,1);
@@ -157,6 +161,9 @@ test('browser-speech fallback uses the selected locale and interrupt cancels its
   assert.equal(speech.text,'Hi there');
   assert.equal(speech.lang,'ar-EG');
   assert.equal(fixture.track.enabled,false);
+  assert.equal(states.at(-1).provider,undefined);
+  speech.onstart?.();
+  assert.equal(states.at(-1).provider,'browser_fallback');
   session.interrupt();
   assert.equal(fixture.speechCalls[1],'cancel');
   assert.equal(states.at(-1).phase,'listening');
@@ -185,9 +192,79 @@ test('a browser autoplay denial can retry the same reply from a new user gesture
   session.manualTalk();
   await waitFor(()=>states.at(-1).needsPlaybackTap);
   assert.equal(fixture.track.enabled,false);
+  assert.equal(states.at(-1).provider,undefined);
+  assert.ok(resolveObjectURL(attempted));
   session.allowPlayback();
   assert.equal(fixture.element.playCalls.at(-1),attempted);
   assert.equal(states.at(-1).needsPlaybackTap,false);
+  fixture.element.dispatchEvent(new Event('playing'));
+  assert.equal(states.at(-1).provider,'edge_tts');
   assert.equal(fixture.fetchPaths.filter(item=>item.path==='/api/voice/speak').length,1);
   session.dispose();
+});
+
+test('a WAV reply gets a provider only when playback starts and keeps its URL until ended', async t=>{
+  const fixture=browser(t), states=[];
+  fixture.setPlayback(()=>new Response('wav', {headers:{'Content-Type':'audio/wav','X-Zilli-TTS-Provider':'gemini_tts'}}));
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+  await session.start();
+  session.setMode('manual');
+  fixture.frame(2100,0);
+  session.manualTalk();
+  fixture.frame(2500,0);
+  session.manualTalk();
+  await waitFor(()=>fixture.element.playCalls.length===2);
+  const url=fixture.element.src;
+  assert.equal(resolveObjectURL(url)?.type,'audio/wav');
+  assert.equal(states.at(-1).provider,undefined);
+  fixture.element.dispatchEvent(new Event('playing'));
+  assert.equal(states.at(-1).provider,'gemini_tts');
+  assert.ok(resolveObjectURL(url));
+  fixture.element.dispatchEvent(new Event('ended'));
+  await waitFor(()=>states.at(-1).phase==='listening');
+  assert.equal(resolveObjectURL(url),undefined);
+  assert.equal(states.at(-1).provider,'gemini_tts');
+});
+
+test('an errored server player releases its URL and attributes playback to browser speech', async t=>{
+  const fixture=browser(t), states=[];
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+  await session.start();
+  session.setMode('manual');
+  fixture.frame(2100,0);
+  session.manualTalk();
+  fixture.frame(2500,0);
+  session.manualTalk();
+  await waitFor(()=>fixture.element.playCalls.length===2);
+  const url=fixture.element.src;
+  fixture.element.dispatchEvent(new Event('playing'));
+  assert.equal(states.at(-1).provider,'edge_tts');
+  fixture.element.dispatchEvent(new Event('error'));
+  await waitFor(()=>fixture.speechCalls.length===1);
+  assert.equal(resolveObjectURL(url),undefined);
+  assert.equal(states.at(-1).provider,undefined);
+  fixture.speechCalls[0].onstart?.();
+  assert.equal(states.at(-1).provider,'browser_fallback');
+});
+
+test('a denied server retry cannot claim its provider when browser speech starts instead', async t=>{
+  const fixture=browser(t), states=[];
+  const play=fixture.element.play.bind(fixture.element);
+  fixture.element.play=()=>fixture.element.src.startsWith('blob:')
+    ? Promise.reject(new DOMException('Blocked','NotAllowedError')) : play();
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+  await session.start();
+  session.setMode('manual');
+  fixture.frame(2100,0);
+  session.manualTalk();
+  fixture.frame(2500,0);
+  session.manualTalk();
+  await waitFor(()=>states.at(-1).needsPlaybackTap);
+  const url=fixture.element.src;
+  session.allowPlayback();
+  await waitFor(()=>fixture.speechCalls.length===1);
+  fixture.speechCalls[0].onstart?.();
+  assert.equal(states.at(-1).provider,'browser_fallback');
+  assert.equal(resolveObjectURL(url),undefined);
+  assert.ok(states.every(state=>state.provider!=='edge_tts'));
 });

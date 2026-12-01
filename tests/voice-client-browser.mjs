@@ -61,6 +61,10 @@ function wave(seconds, audibleSeconds) {
   for (let sample = 0; sample < rate * audibleSeconds; sample++) bytes.writeInt16LE(Math.round(Math.sin(sample * 2 * Math.PI * 240 / rate) * 10_000), 44 + 2 * sample);
   return bytes;
 }
+// Repeat a silent MPEG-1 Layer III frame (~1 second total); no encoder dependency.
+const mp3Frame = Buffer.alloc(417);
+mp3Frame.set([0xff, 0xfb, 0x90, 0xc4]); // 128 kbps, 44.1 kHz, mono, no padding
+const mp3 = Buffer.concat(Array(40).fill(mp3Frame));
 const scratch = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'hermes', 'cache', 'scratch') : process.env.TMPDIR;
 assert.ok(scratch, 'Set TMPDIR to a scratch directory');
 const temp = mkdtempSync(join(scratch, 'mared-voice-client-'));
@@ -88,7 +92,15 @@ const server = createServer(async (req, res) => {
       sessionText: 'The garden looks good.', sources: [{ title:'Garden Guide', url:'https://example.test/guide' }],
     })));
   }
-  if (req.url === '/api/voice/speak') { res.writeHead(200, { 'Content-Type':'audio/wav' }); return res.end(wave(5, 5)); }
+  if (req.url === '/api/voice/speak') {
+    const turn = requests.filter(item => item.url === req.url).length;
+    if (turn === 2) {
+      res.writeHead(200, { 'Content-Type':'audio/mpeg', 'X-Zilli-TTS-Provider':'edge_tts' });
+      return res.end(mp3);
+    }
+    res.writeHead(200, { 'Content-Type':'audio/wav', 'X-Zilli-TTS-Provider':'gemini_tts' });
+    return res.end(turn === 1 ? wave(5, 5) : 'not valid WAV');
+  }
   res.writeHead(200, { 'Content-Type':'application/json' });
   return res.end(JSON.stringify(req.url.endsWith('/summary') ? { message:row('assistant','Garden summary',{ mood_tag:'call_summary' }) } : { text:'How is the garden?' }));
 });
@@ -104,6 +116,27 @@ try {
   page.on('pageerror', error => errors.push(error));
   await page.addInitScript(() => {
     window.streams = [];
+    window.audioUrls = [];
+    window.revokedUrls = [];
+    window.speechUtterances = [];
+    // Use the real decoder to reject a corrupt WAV, but stub system speech events.
+    const synth = speechSynthesis;
+    synth.getVoices = () => [];
+    synth.speak = utterance => {
+      window.speechUtterances.push(utterance.text);
+      setTimeout(() => utterance.onstart?.(), 0);
+      setTimeout(() => utterance.onend?.(), 500);
+    };
+    const { createObjectURL, revokeObjectURL } = URL;
+    URL.createObjectURL = blob => {
+      const url = createObjectURL.call(URL, blob);
+      window.audioUrls.push({ url, type:blob.type });
+      return url;
+    };
+    URL.revokeObjectURL = url => {
+      window.revokedUrls.push(url);
+      return revokeObjectURL.call(URL, url);
+    };
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async (...args) => {
       try { const stream = await real(...args); window.streams.push(stream); return stream; }
@@ -121,14 +154,24 @@ try {
   await page.getByRole('status').filter({ hasText:'Listening…' }).waitFor();
   // A transform and the actual microphone both respond to the synthetic waveform.
   await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[class*="outerRing"]')).transform.split('(')[1].split(',')[0])>1.005);
+  await page.waitForFunction(() => document.querySelector('audio')?.src.startsWith('blob:') && document.querySelector('audio').currentTime > 0);
+  const firstUrl = await page.evaluate(() => window.audioUrls[0]);
+  assert.equal(firstUrl.type, 'audio/wav');
+  assert.deepEqual(await page.evaluate(() => window.revokedUrls), []);
+  const badge = dialog.getByText('Gemini TTS', { exact:true });
+  assert.equal(await badge.count(), 0);
   await page.getByRole('button',{name:'Captions'}).click();
   await page.getByRole('link',{name:'Garden Guide'}).waitFor();
-  await page.waitForFunction(() => !!document.querySelector('audio')?.currentTime);
+  await badge.waitFor({timeout:2_000});
+  await page.getByRole('button',{name:'Captions'}).click();
+  await badge.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Captions'}).click();
   assert.equal(await page.evaluate(() => window.streams[0].getAudioTracks()[0].enabled),false);
   assert.ok(requests.find(item=>item.url.endsWith('/transcribe')).body.includes('recording.webm'));
   await page.getByRole('button',{name:'Interrupt & talk'}).last().click();
   await page.getByRole('status').filter({ hasText:'Listening…' }).waitFor();
   assert.equal(await page.locator('audio').evaluate(el=>el.paused),true);
+  assert.deepEqual(await page.evaluate(() => window.revokedUrls), [firstUrl.url]);
   await page.getByRole('button',{name:'Manual mode'}).click();
   assert.equal(await page.evaluate(() => window.streams[0].getAudioTracks()[0].enabled),false);
   await page.getByRole('button',{name:'Mute mic'}).click();
@@ -137,10 +180,25 @@ try {
   await page.getByRole('button',{name:'Tap to talk'}).click();
   await page.waitForTimeout(350); // manual minimum duration
   await page.getByRole('button',{name:'Send recording'}).click();
-  await page.getByRole('button',{name:'Interrupt & talk'}).last().waitFor();
+  await page.waitForFunction(() => window.audioUrls.length === 2 && document.querySelector('audio')?.currentTime > 0);
+  const secondUrl = await page.evaluate(() => window.audioUrls[1]);
+  assert.equal(secondUrl.type, 'audio/mpeg');
+  assert.deepEqual(await page.evaluate(() => window.revokedUrls), [firstUrl.url]);
+  await page.getByRole('status').filter({hasText:'Ready to listen'}).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.revokedUrls), [firstUrl.url, secondUrl.url]);
+  assert.equal(await dialog.getByText('Edge TTS', {exact:true}).isVisible(),true);
+  await page.getByRole('button',{name:'Tap to talk'}).click();
+  await page.waitForTimeout(350);
+  await page.getByRole('button',{name:'Send recording'}).click();
+  await dialog.getByText('Browser voice', {exact:true}).waitFor();
+  assert.equal(await badge.count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.speechUtterances), ['The garden looks good.']);
+  const thirdUrl = await page.evaluate(() => window.audioUrls[2].url);
+  assert.deepEqual(await page.evaluate(() => window.revokedUrls), [firstUrl.url, secondUrl.url, thirdUrl]);
+  await page.getByRole('status').filter({hasText:'Ready to listen'}).waitFor();
   await page.getByRole('button',{name:'End call'}).last().click();
   await dialog.waitFor({state:'hidden'});
-  await page.waitForFunction(() => window.delivered.length===5);
+  await page.waitForFunction(() => window.delivered.length===7);
   const delivered = await page.evaluate(()=>window.delivered);
   assert.ok(delivered.some(row=>row.content==='[Persisted live search marker]'));
   assert.ok(delivered.every(row=>!('sessionText' in row)));
@@ -160,7 +218,7 @@ try {
   assert.equal(await page.evaluate(() => window.streams[0].getAudioTracks()[0].readyState),'ended');
   assert.equal(requests.filter(item=>item.url.endsWith('/summary')).length,1);
   assert.deepEqual(errors,[]);
-  console.log('PASS: real Chromium fake-device capture, WebM upload, VAD, playback, interruption, manual recording, summary, RTL, reduced motion, and lock teardown.');
+  console.log('PASS: Chromium fake-device capture, WebM upload, VAD, WAV/MP3 playback, captions-only provider and stubbed browser speech fallback, URL revocation on interrupt/end/error, summary, RTL, reduced motion, and lock teardown.');
 } catch (error) {
   console.error(await page?.evaluate(() => ({ UI:document.body.innerText, mediaError:window.mediaError, streams:window.streams?.length })), errors);
   throw error;
