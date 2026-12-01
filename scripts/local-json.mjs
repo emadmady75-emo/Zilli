@@ -10,7 +10,8 @@ const existingTables=[
 const memoryTables=['mared_private.memory_state','mared_private.memory_receipts'];
 const pulseTables=['public.push_subscriptions','mared_private.pulse_deliveries','public.pulse_logs'];
 const visualTables=['mared_private.visual_memories'];
-const optionalGroups=[memoryTables,pulseTables,visualTables];
+const voiceTables=['mared_private.voice_calls','mared_private.voice_call_exchanges'];
+const optionalGroups=[memoryTables,pulseTables,visualTables,voiceTables];
 const tables=[...existingTables,...optionalGroups.flat()];
 export async function readSnapshot(path) {
   let file;

@@ -29,8 +29,10 @@ export type Database = { public: { Tables: {
   vault_save: Rpc<{ p_revision:string; p_turn_id:string; p_title:string; p_content:string }, VaultSaveResult>;
   vault_recall: Rpc<{ p_revision:string; p_turn_id:string; p_query:string }, VaultRecallResult>;
   begin_chat: Rpc<{p_id:string;p_mode:'message'|'first_encounter'|'retry';p_content:string|null;p_message_id:string|null;p_attachments?:Attachment[]}, {status:'ok'|'busy'|'not_empty'|'nothing_to_retry'|'unauthorized'|'invalid';message?:Message|null}>;
+  begin_voice_chat: Rpc<{p_id:string;p_content:string;p_message_id:string;p_call_id:string}, {status:'ok'|'busy'|'unauthorized'|'invalid'|'nothing_to_retry'|'completed';message?:Message|null;reply?:Message|null}>;
   get_message_upload: Rpc<{p_storage_path:string},Attachment|null>;
   finish_chat: Rpc<{p_id:string;p_content:string|null;p_mood:string|null}, Message|null>;
+  finish_voice_chat: Rpc<{p_id:string;p_content:string|null;p_mood:string|null}, Message|null>;
   put_passkey_challenge: Rpc<ChallengeArgs & {p_challenge:string}, undefined>;
   take_passkey_challenge: Rpc<ChallengeArgs, string|null>;
   get_passkey: Rpc<Empty, {id:string;key:string;counter:number}|null>;

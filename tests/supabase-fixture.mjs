@@ -13,7 +13,12 @@ const allowedRpc = new Set(['complete_onboarding','has_privacy_pin','save_compan
 const readOnlyRpc = new Set(['has_privacy_pin','get_passkey','vault_recall','get_memory_mirror','pulse_status']);
 for (const name of ['get_memory_mirror','update_memory_mirror','get_memory_vault_titles','pulse_status','pulse_subscribe','pulse_unsubscribe','pulse_test']) allowedRpc.add(name);
 for (const name of ['soul_export','soul_import','list_messages','get_message_upload','prepare_visual_memory','list_visual_memories','delete_visual_memory','browse_visual_memories']) allowedRpc.add(name);
+for (const name of ['begin_voice_chat','finish_voice_chat','prepare_voice_summary']) allowedRpc.add(name);
 for (const name of ['list_messages','get_message_upload','list_visual_memories','browse_visual_memories']) readOnlyRpc.add(name);
+const serviceFns={
+  '/rest/v1/rpc/commit_visual_memory':['commit_visual_memory',['p_user_id','p_revision','p_message_id','p_attachment_id','p_title','p_summary']],
+  '/rest/v1/rpc/commit_voice_summary':['commit_voice_summary',['p_user_id','p_call_id','p_capture','p_card','p_next_step_ids']],
+};
 const selection = /^[a-z_]+(?:,[a-z_]+)*$/;
 export async function fixture({ dataDir, jsonPath } = {}) {
   const sid = randomUUID();
@@ -67,7 +72,7 @@ export async function fixture({ dataDir, jsonPath } = {}) {
     if(!attachmentChat) await db.exec(await readFile(new URL('../supabase/migrations/011_attachments.sql',import.meta.url),'utf8'));
     const {rows:[{ready:attachmentProjection}]}=await db.query("select position('m.attachments' in pg_get_functiondef('public.list_messages(timestamptz,uuid,integer)'::regprocedure))>0 ready");
     if(!attachmentProjection) await db.exec(await readFile(new URL('../supabase/migrations/012_attachment_projections.sql',import.meta.url),'utf8'));
-    for(const [signature,file] of [['save_companion(text,text,text,text,text,text,jsonb,boolean)','013_personality_tuner.sql'],['list_visual_memories()','014_visual_memories.sql']]) {
+    for(const [signature,file] of [['save_companion(text,text,text,text,text,text,jsonb,boolean)','013_personality_tuner.sql'],['list_visual_memories()','014_visual_memories.sql'],['prepare_voice_summary(uuid)','015_voice_calls.sql']]) {
       const {rows:[{ready}]}=await db.query('select to_regprocedure($1) is not null ready',[`public.${signature}`]);
       if(!ready) await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'));
     }
@@ -100,7 +105,7 @@ export async function fixture({ dataDir, jsonPath } = {}) {
     if (calls.length < 1000) calls.push(`${method} ${path}`);
     const result = (value,status=200) => {res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
     try {
-      const service=method==='POST'&&path==='/rest/v1/rpc/commit_visual_memory'&&req.headers.apikey===serviceKey;
+      const service=method==='POST'&&req.headers.apikey===serviceKey&&Object.hasOwn(serviceFns,path)?serviceFns[path]:null;
       if (req.headers.apikey !== apiKey && !service) return result({message:'Local API key required',code:'401'},401);
       if (storageFailed) return result({message:'Local storage unavailable; restart after checking disk access',code:'storage_failed'},503);
       const chunks=[];
@@ -109,11 +114,12 @@ export async function fixture({ dataDir, jsonPath } = {}) {
       for await (const chunk of req) { size+=chunk.length;if (size>maxBody) return result({message:'Body too large'},413);chunks.push(chunk); }
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
       if (service) {
-        const args=['p_user_id','p_revision','p_message_id','p_attachment_id','p_title','p_summary'];
-        if (Object.keys(body).length!==args.length||body.p_user_id!==uid||args.some(key=>typeof body[key]!=='string')) return result({message:'Invalid visual pin'},400);
+        const [fn,args]=service;
+        if (Object.keys(body).length!==args.length||body.p_user_id!==uid||args.some(key=>!Object.hasOwn(body,key))) return result({message:'Invalid service payload'},400);
+        if (fn==='commit_visual_memory'&&args.some(key=>typeof body[key]!=='string')) return result({message:'Invalid visual pin'},400);
         const value=await db.transaction(async tx=>{
           await tx.exec('set local role service_role');
-          const {rows:[row]}=await tx.query('select public.commit_visual_memory($1,$2,$3,$4,$5,$6) as value',args.map(key=>body[key]));
+          const {rows:[row]}=await tx.query(`select public.${fn}(${args.map((_,i)=>`$${i+1}`).join(',')}) as value`,args.map(key=>body[key]));
           return row.value;
         });
         await persist();

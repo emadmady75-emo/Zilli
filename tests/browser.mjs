@@ -48,12 +48,19 @@ const fakeModel=httpServer(async(req,res)=>{
 await new Promise(resolve=>fakeModel.listen(0,'127.0.0.1',resolve));
 const port = await new Promise(resolve=>{const s=createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
 const origin=`http://localhost:${port}`;
-const next=spawn(process.execPath,['node_modules/next/dist/bin/next', 'start','-H','127.0.0.1','-p',String(port)],{env:{...process.env,NEXT_PUBLIC_SUPABASE_URL:backend.url,NEXT_PUBLIC_SUPABASE_ANON_KEY:backend.apiKey,MARED_APP_URL:origin,AI_PROVIDER:'openai_compatible',AI_API_KEY:'',GEMINI_API_KEY:'',GROQ_API_KEY:'',OPENROUTER_API_KEY:'',AI_FALLBACK_ORDER:'gemini,groq,openrouter',MEMORY_AI_PROVIDER:'local',AI_GOOGLE_SEARCH:'off',AI_MODEL:'synthetic-fixture',AI_BASE_URL:`http://127.0.0.1:${fakeModel.address().port}/v1`},stdio:['ignore','pipe','pipe']});
-let nextOutput='', browser, page, lastResponse;
+const env={...process.env,NEXT_PUBLIC_SUPABASE_URL:backend.url,NEXT_PUBLIC_SUPABASE_ANON_KEY:backend.apiKey,MARED_APP_URL:origin,AI_PROVIDER:'openai_compatible',AI_API_KEY:'',GEMINI_API_KEY:'',GROQ_API_KEY:'',OPENROUTER_API_KEY:'',ELEVENLABS_API_KEY:'',SUPABASE_SERVICE_ROLE_KEY:backend.serviceKey,AI_FALLBACK_ORDER:'gemini,groq,openrouter',MEMORY_AI_PROVIDER:'local',AI_GOOGLE_SEARCH:'off',AI_MODEL:'synthetic-fixture',AI_BASE_URL:`http://127.0.0.1:${fakeModel.address().port}/v1`};
+let nextOutput='', browser, page, lastResponse, next;
+const launch=(...args)=>{
+  const child=spawn(process.execPath,['node_modules/next/dist/bin/next',...args],{env,stdio:['ignore','pipe','pipe']});
+  child.stdout.on('data',d=>{nextOutput+=d;});child.stderr.on('data',d=>{nextOutput+=d;});
+  return child;
+};
 const errors=[];
-next.stdout.on('data',d=>{nextOutput+=d;});next.stderr.on('data',d=>{nextOutput+=d;});
 const exists = async (locator) => locator.waitFor({state:'visible',timeout:8500});
 try {
+  const build=launch('build');
+  assert.equal(await new Promise((resolve,reject)=>{build.once('exit',resolve);build.once('error',reject);}),0,nextOutput);
+  next=launch('start','-H','127.0.0.1','-p',String(port));
   let live=false;
   for(let i=0;i<75;i++){
     if(next.exitCode!==null) break;
@@ -307,4 +314,4 @@ try {
   console.error('Synthetic fixture diagnostics:',{attempted,manualAttempts,extractionCount,errors,lastDbCalls:backend.calls.slice(-14),lastSse:await Promise.race([lastResponse?.text().catch(()=>''),sleep(300,'not yet closed')])});
   if(page){console.error('Browser URL:',page.url());console.error((await page.locator('body').innerText()).slice(0,550));await page.screenshot({path:'test-results/browser-failure.png'}).catch(()=>{});}
   console.error(nextOutput);throw error;
-} finally { await browser?.close();next.kill();fakeModel.closeAllConnections();await new Promise(resolve=>fakeModel.close(resolve));await backend.close();await rm(temp,{recursive:true,force:true}); }
+} finally { await browser?.close();next?.kill();fakeModel.closeAllConnections();await new Promise(resolve=>fakeModel.close(resolve));await backend.close();await rm(temp,{recursive:true,force:true}); }

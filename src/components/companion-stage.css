@@ -26,6 +26,7 @@
 }
 [data-zilli-stage] button.stage-pins { min-height: 32px; color: var(--accent); }
 [data-zilli-stage] button.stage-pins:hover { background: var(--wash); }
+[data-zilli-stage] .stage-call { font-weight:750; }
 .room > [data-zilli-stage] .stage-wave { color: var(--accent); }
 .room > [data-zilli-stage][data-phase=listening] .orbit-ring-glow { opacity: .74; }
 

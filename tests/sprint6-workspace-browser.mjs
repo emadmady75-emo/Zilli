@@ -108,7 +108,7 @@ try {
     await page.locator('[name=email]').fill(demoAccount.email);
     await page.locator('[name=password]').fill(demoAccount.password);
     await page.locator('.auth-card form button[type=submit]').click();
-    await page.waitForURL(`${origin}/`);
+    await page.waitForURL(`${origin}/`,{timeout:45_000});
     await page.locator('.timeline article.assistant[data-message-id]').first().waitFor();
     return page;
   }

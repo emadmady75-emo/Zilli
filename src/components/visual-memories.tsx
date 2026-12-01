@@ -17,24 +17,29 @@ export function useVisualMemories() {
   const [busy,setBusy]=useState<string>();
   const [error,setError]=useState<'failed'|'unsafe'|'limit'>();
   const [loaded,setLoaded]=useState(false);
-  const operation=useRef<AbortController|null>(null);
-  const cancel=useCallback(()=>{operation.current?.abort();operation.current=null;},[]);
+  const operation=useRef<{controller?:AbortController}|null>(null);
+  const cancel=useCallback(()=>{
+    const current=operation.current;
+    operation.current=null;
+    current?.controller?.abort();
+  },[]);
   const refresh=useCallback(async()=>{
     if (operation.current) return;
-    const controller=new AbortController();operation.current=controller;setError(undefined);
+    // Invalidate this read on lock/remount without aborting React's dev fetch instrumentation.
+    const read={};operation.current=read;setError(undefined);
     try {
-      const r=await fetch(endpoint,{cache:'no-store',signal:controller.signal});
+      const r=await fetch(endpoint,{cache:'no-store'});
       if(!r.ok) throw Error();
       const data=await r.json() as {pins:VisualMemoryCard[]};
       if(!Array.isArray(data.pins)) throw Error();
-      if(!controller.signal.aborted) {setPins(data.pins);setLoaded(true);}
-    } catch {if(!controller.signal.aborted)setError('failed');}
-    finally {if(operation.current===controller)operation.current=null;}
+      if(operation.current===read) {setPins(data.pins);setLoaded(true);}
+    } catch {if(operation.current===read)setError('failed');}
+    finally {if(operation.current===read)operation.current=null;}
   },[]);
   useEffect(()=>{void refresh();return cancel;},[refresh,cancel]);
   const mutate=useCallback(async(input:{messageId:string;file:Attachment}|{pin:VisualMemoryCard})=>{
     if(operation.current)return;
-    const controller=new AbortController();operation.current=controller;
+    const controller=new AbortController(), mutation={controller};operation.current=mutation;
     const file='file' in input?input.file:null;
     setBusy('pin' in input?input.pin.attachment_id:input.file.id);setError(undefined);
     try {
@@ -53,7 +58,7 @@ export function useVisualMemories() {
         setPins(list=>[{...saved,attachment:file},...list.filter(pin=>pin.id!==saved.id)]);
       }
     }catch{if(!controller.signal.aborted)setError('failed');}
-    finally{if(operation.current===controller){operation.current=null;setBusy(undefined);}}
+    finally{if(operation.current===mutation){operation.current=null;setBusy(undefined);}}
   },[]);
   const clear=useCallback(()=>{cancel();setPins([]);setBusy(undefined);setError(undefined);},[cancel]);
   return {pins,busy,error,loaded,refresh,mutate,clear};

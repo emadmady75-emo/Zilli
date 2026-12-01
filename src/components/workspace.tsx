@@ -1,6 +1,6 @@
 'use client';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, LockKeyhole, MessagesSquare, Paperclip, Settings2, Sparkles } from 'lucide-react';
+import { ArrowUp, LockKeyhole, MessagesSquare, Paperclip, Phone, Settings2, Sparkles } from 'lucide-react';
 import { loadMessages } from '@/app/actions';
 import { directory } from '@/lib/preferences';
 import type { CompanionWithPersonality } from '@/lib/personality';
@@ -23,6 +23,8 @@ import { ComposerField } from './composer-field';
 import { attachmentCopy, AttachmentPreviews, MessageAttachments, type DraftAttachment } from './chat-attachments';
 import { acceptsAttachment, ATTACHMENT_ACCEPT } from '@/lib/attachments/accept';
 import { PinAttachments, useVisualMemories, VisualMemoryNotice } from './visual-memories';
+import { VoiceCall } from './voice-call';
+import { parseVoiceSummaryCard } from '@/lib/voice/summary-card';
 
 type Mode='first_encounter'|'message'|'retry';
 type SessionReply={sessionText?:string;sources?:Source[];suggestions?:Source[]};
@@ -80,11 +82,15 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const anchor=useRef<{element:HTMLElement;top:number;restoreFocus:boolean}|null>(null);
 
   const active=useRef<AbortController|null>(null);
+  const callEpoch=useRef(0);
+  const [call,setCall]=useState<{epoch:number}|null>(null);
+  const openCall=useCallback(()=>{if(!active.current)setCall({epoch:callEpoch.current});},[]);
+  const closeCall=useCallback(()=>setCall(null),[]);
   const failedSubmission=useRef<{mode:Mode;content?:string;messageId?:string;files?:File[]}|null>(null);
   const stick=useRef(true);
   const scrollExtent=useRef<number|null>(null);
   const autoEncounter=useRef(false);
-  const stageMood=messages.findLast(m=>m.role==='assistant')?.mood_tag;
+  const stageMood=messages.findLast(m=>m.role==='assistant'&&m.mood_tag!=='call_summary')?.mood_tag?.replace(/^voice_/,'');
   const mood=incoming ?? (isMood(stageMood)?stageMood:undefined);
   const pending=phase!=='idle';
   const fileCopy=attachmentCopy[language];
@@ -107,6 +113,10 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const addMessage=useCallback((message:Message)=>{
     setHistoryPage(history=>({...history,messages:mergeMessages(history.messages,[message])}));
   },[]);
+  const addVoiceMessages=useCallback((incoming:Message[])=>{
+    if (!call||call.epoch!==callEpoch.current) return;
+    setHistoryPage(history=>({...history,messages:mergeMessages(history.messages,incoming)}));
+  },[call]);
   const showPulse=useCallback((message:Message)=>{
     stick.current=true;
     addMessage(message);
@@ -235,11 +245,11 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     }
   },[addMessage]);
   useEffect(()=>{
-    if (state==='ready' && messages.length===0 && !autoEncounter.current) {
+    if (!call&&state==='ready' && messages.length===0 && !autoEncounter.current) {
       autoEncounter.current=true;
       void generate('first_encounter');
     }
-  },[generate,state,messages.length]);
+  },[generate,state,messages.length,call]);
   function retryReply() {
     const last=failedSubmission.current;
     if (last) void generate(last.mode,last.content,last.messageId,last.files);
@@ -248,6 +258,8 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     else {setChatError(undefined);setRetry(n=>n+1);}
   }
   function reset() {
+    callEpoch.current++;
+    closeCall();
     visualMemory.clear();
     latestRequest.current?.abort();latestRequest.current=null;
     knownHead.current=null;
@@ -263,6 +275,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     void generate('first_encounter');
   }
   return <div className="frame" style={auraStyle(draft.aura)}><header className="header"><Brand label={copy.brand}/><div className="header-actions">
+    <button className="icon" type="button" disabled={pending||!!call||state!=='ready'} aria-label={language==='ar'?'مكالمة':'Call'} title={language==='ar'?'مكالمة':'Call'} onClick={openCall}><Phone size={18} aria-hidden="true"/></button>
     <PreferencesControls/><button className="icon" type="button" disabled={!hasPin && pending} aria-label={copy.lock} onClick={() => hasPin ? lock() : setSettings('privacy')}><LockKeyhole size={18}/></button>
     <button className="icon" type="button" disabled={pending} aria-label={copy.settings} onClick={() => setSettings('general')}><Settings2 size={19}/></button>
     <button className="icon" type="button" disabled={pending} aria-label={copy.memoryMirror} onClick={()=>setMirror(true)}><Sparkles size={18}/></button>
@@ -271,7 +284,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     present={pending?`${draft.name} · ${phase==='thinking'?thinking:speaking}`:mood?copy[feeling[mood]]:copy.present} moodTag={mood} isThinking={phase==='thinking'} isStreaming={phase==='speaking'}
     typing={composing&&!pending&&!!entry.trim()} language={language} reducedMotion={draft.reducedMotion} visualPinCount={visualMemory.pins.length}
     visualPinJumpKey={visualMemory.pins[0]?.message_id} onVisualPinJump={openVisualMemory}
-    isCompact={compact} toggleLabel={compact?copy.expandStage:copy.shrinkStage}/>
+    isCompact={compact} toggleLabel={compact?copy.expandStage:copy.shrinkStage} onCall={openCall} callDisabled={pending||!!call||state!=='ready'}/>
     <section className="glass conversation" aria-labelledby="room-title"
       onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth.current++;if(!pending&&state==='ready')setDragging(true);}}}
       onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();}}
@@ -292,9 +305,11 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
         {nextCursor && <div className="timeline-history"><button ref={olderButton} className="secondary" type="button" aria-disabled={olderState==='loading'} onClick={()=>void loadOlder()}>{copy.loadOlder}</button><span role="status">{olderState==='loading'?copy.loadingOlder:olderState==='error'?copy.olderFailed:null}</span></div>}
         {days.map(({message:m,day}) => {
           const text=sessionReplies[m.id]?.sessionText??m.content;
+          const summary=m.role==='assistant'&&m.mood_tag==='call_summary'?parseVoiceSummaryCard(m.content):null;
           return <Fragment key={m.id}>{day && <div className="timeline-day"><time dateTime={day.date}>{day.label}</time></div>}
-            <article data-message-id={m.id} className={`message ${m.role}`}><span><bdi>{m.role === 'user' ? copy.you : saved.name}</bdi> · <time dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time></span>
-              {text&&(m.role==='assistant'&&!isVaultPlaceholder(m.content)?<MessageMarkdown text={text}/>:<p dir="auto">{text}</p>)}
+            <article data-message-id={m.id} className={`message ${m.role}${summary?' voice-summary-card':''}`}><span><bdi>{m.role === 'user' ? copy.you : saved.name}</bdi> · <time dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time></span>
+              {m.mood_tag?.startsWith('voice_')&&<span className="voice-turn-tag"><Phone size={12} aria-hidden="true"/>{language==='ar'?'مكالمة':'Voice call'}</span>}
+              {summary?<><div className="voice-summary-meta"><span><Phone size={15} aria-hidden="true"/>{language==='ar'?'ملخص المكالمة':'Call summary'}</span><bdi>{formatCallDuration(summary.durationMs)}</bdi></div><h3 dir="auto">{summary.title}</h3><ul>{summary.bullets.map((point,i)=><li key={i} dir="auto">{point}</li>)}</ul></>:text&&(m.role==='assistant'&&!isVaultPlaceholder(m.content)?<MessageMarkdown text={text}/>:<p dir="auto">{text}</p>)}
               <MessageAttachments items={m.attachments} language={language}/>
               {m.role==='user'&&<PinAttachments messageId={m.id} items={m.attachments} language={language} memory={visualMemory}/>}
               <SourceList label={copy.googleSuggestions} links={sessionReplies[m.id]?.suggestions}/>
@@ -320,7 +335,13 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   </main>
   {settings && <SettingsDrawer providerLabel={providerLabel} lastModel={lastModel} saved={saved} hasPin={hasPin} biometrics={biometrics} onBio={onBio} close={() => {setSettings(null);setDraft(saved);}} preview={setDraft} onSave={c => {onSave(c);setDraft(c);}} onPin={onPin} onWipe={reset} privacyFirst={settings === 'privacy'} onPulse={showPulse} onMirror={()=>{setSettings(null);setDraft(saved);setMirror(true);}}/>}
   {mirror && <MemoryMirror companionName={saved.name} hasPin={hasPin} visualMemory={visualMemory} onClose={()=>setMirror(false)}/>}
+  {call&&<VoiceCall language={language} name={saved.name} gender={saved.gender} avatar={saved.avatar} aura={saved.aura} reducedMotion={saved.reducedMotion} onClose={closeCall} onMessages={addVoiceMessages}/>}
   </div>;
+}
+
+function formatCallDuration(ms:number) {
+  const seconds=Math.floor(ms/1000);
+  return `${Math.floor(seconds/60).toString().padStart(2,'0')}:${(seconds%60).toString().padStart(2,'0')}`;
 }
 
 function SourceList({links,label}:{links?:Source[];label:string}) {

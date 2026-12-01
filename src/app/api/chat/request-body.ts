@@ -1,4 +1,4 @@
-const textFields=['mode','content','messageId','retryMessageId','timezone','timeZone','clientIsoTime'] as const;
+const textFields=['mode','content','messageId','retryMessageId','timezone','timeZone','clientIsoTime','channel','callId'] as const;
 type ChatBody=Partial<Record<(typeof textFields)[number],unknown>>;
 const fileLimit=10*1024*1024;
 const fileCount=3;

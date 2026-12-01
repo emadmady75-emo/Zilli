@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Orbit, Pin } from 'lucide-react';
+import { ChevronDown, ChevronUp, Orbit, Phone, Pin } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import type { Aura, Avatar, Language } from '@/lib/preferences';
 import type { Mood } from '@/lib/ai/mood';
@@ -38,12 +38,14 @@ type StageProps = {
   visualPinCount?: number;
   visualPinJumpKey?: string;
   onVisualPinJump?: (key: string) => void;
+  onCall?: () => void;
+  callDisabled?: boolean;
 };
 
 export const CompanionStage = memo(function CompanionStage({
   companionName, avatarPreset, auraColor, moodTag, isThinking = false, isStreaming = false,
   typing = false, reducedMotion = false, isCompact = false, moment, present, toggleLabel,
-  language = 'en', visualPinCount = 0, visualPinJumpKey, onVisualPinJump,
+  language = 'en', visualPinCount = 0, visualPinJumpKey, onVisualPinJump, onCall, callDisabled,
 }: StageProps) {
   const phase = isStreaming ? 'speaking' : isThinking ? 'thinking' : typing ? 'listening' : 'idle';
   const ar=language==='ar';
@@ -64,6 +66,7 @@ export const CompanionStage = memo(function CompanionStage({
         {pinText && (visualPinJumpKey && onVisualPinJump
           ? <button type="button" className="stage-pins" aria-label={`${ar?'افتح الذاكرة البصرية':'Open visual memories'} · ${pinCount} ${pinLabel}`} onClick={()=>onVisualPinJump(visualPinJumpKey)}>{pinText}</button>
           : <span className="stage-pins">{pinText}</span>)}
+        {onCall&&<button type="button" className="stage-pins stage-call" disabled={callDisabled} onClick={onCall}><Phone size={14} aria-hidden="true"/>{ar?'مكالمة':'Call'}</button>}
         </div>
       </div>
     </div>

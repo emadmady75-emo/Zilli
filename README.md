@@ -1,4 +1,4 @@
-# ظلّي | Zilli · Sprint 6
+# ظلّي | Zilli · Sprint 7
 
 Arabic-first companion PWA with streaming chat, a user-editable Memory Mirror, and opt-in Pulse. Chat data is never cached by the service worker.
 
@@ -49,6 +49,10 @@ For Sprint 5 apply `011_attachments.sql` and `012_attachment_projections.sql` in
 For a **fresh** hosted project, run `supabase/ALL_MIGRATIONS_COMBINED.sql` in SQL Editor instead of running the individual files. The file is generated from the complete numbered history; rerunning the same file is safe. For an **existing** project, apply only the pending numbered migrations in order; do not paste the fresh-project packet into it. Rebuild the packet with `node scripts/combined-migration.mjs` and check parity with `node scripts/combined-migration.mjs --check`.
 
 For Sprint 6 on an existing Sprint 5 project, apply `013_personality_tuner.sql` then `014_visual_memories.sql`. The local preview applies both automatically. New pins need Gemini and, on hosted deployments only, a server-only `SUPABASE_SERVICE_ROLE_KEY`; never put it in a `NEXT_PUBLIC_` variable. The local preview provisions an ephemeral fixture key, not a hosted credential.
+
+For an existing Sprint 6 hosted project, apply **only** `supabase/migrations/015_voice_calls.sql` before deploying Sprint 7. Do not rerun the combined bootstrap on that project. Local preview applies the new migration automatically. The call uses `GROQ_API_KEY` for transcription and `SUPABASE_SERVICE_ROLE_KEY` server-side for trusted summary writes. The optional ElevenLabs variables are not required.
+
+Voice calls start only after the mic permission gesture. Auto uses pauses; Manual works better in noise. The call pauses recording during playback. It sends short audio clips (at most 30 seconds and 3.5 MB) to Groq; audio is not kept by the app, but transcript messages and completed summary cards are. Summary generation needs two usable exchanges; vault and session-only live-search answers are omitted. `VOICE_TTS_PROVIDER=browser` disables server synthesis, and `edge` skips the optional ElevenLabs provider. Exercise both Safari on a physical iPhone and desktop Chrome over HTTPS before calling the release verified.
 
 Under **Authentication → URL Configuration**, set **Site URL** to `http://localhost:3000` for local-only setup and add the exact redirect `http://localhost:3000/auth/callback`. If email confirmation is enabled, the app uses a PKCE callback: open the confirmation link in the same browser profile that signed up. For a deployment, set the permanent HTTPS origin in both Supabase and `MARED_APP_URL`; don't accept arbitrary wildcard redirects.
 

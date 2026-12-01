@@ -1,0 +1,408 @@
+import { createVad, MAX_AUDIO_BYTES, MAX_RECORDING_MS, recorderMime, rms } from './client.ts';
+import { isPrivateSpeech, requestCallSummary, requestTranscription, requestVoiceAudio, requestVoiceReply, spokenText, VoiceClientError, type VoiceIssue } from './client-api.ts';
+import type { Source } from '../ai/live-search.ts';
+import type { Message } from '../supabase/types.ts';
+
+export type CallMode = 'auto' | 'manual';
+export type CallState = {
+  phase: 'ready' | 'starting' | 'listening' | 'thinking' | 'speaking';
+  mode: CallMode;
+  muted: boolean;
+  recording: boolean;
+  needsPlaybackTap?: boolean;
+  startedAt: number | null;
+  issue?: VoiceIssue;
+};
+export type CallCaption = { role: Message['role']; text: string; sources?: Source[] };
+export const initialCallState: CallState = { phase: 'ready', mode: 'auto', muted: false, recording: false, startedAt: null };
+
+type Options = {
+  audio: HTMLAudioElement;
+  language: 'ar' | 'en';
+  gender: 'male' | 'female';
+  onState: (state: CallState) => void;
+  onLevel: (level: number) => void;
+  onCaption: (caption: CallCaption) => void;
+  onMessage: (message: Message) => void;
+};
+type Clip = {
+  recorder: MediaRecorder; chunks: Blob[]; bytes: number; started: number;
+  stopping: boolean; send: boolean; timer?: ReturnType<typeof setTimeout>;
+};
+
+// Prime the *same* audio element used for replies inside the explicit user gesture.
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQgAAAAAAAAAAAAAAA==';
+const MIC_COOLDOWN_MS = 225;
+const MIN_MANUAL_MS = 220;
+const PLAYBACK_LIMIT_MS = 120_000;
+
+export class VoiceCallSession {
+  private readonly options: Options;
+  private state = initialCallState;
+  private callId = '';
+  private closed = false;
+  private completed = 0;
+  private context?: AudioContext;
+  private stream?: MediaStream;
+  private mic?: MediaStreamAudioSourceNode;
+  private player?: MediaElementAudioSourceNode;
+  private micMeter?: AnalyserNode;
+  private playMeter?: AnalyserNode;
+  private pcm = new Float32Array(512);
+  private frame?: number;
+  private baseLevel = 0;
+  private micAfter = 0;
+  private vad = createVad();
+  private clip?: Clip;
+  private turn?: AbortController;
+  private objectUrl?: string;
+  private browserSpeaking = false;
+  private playbackGesture?: () => void;
+
+  constructor(options: Options) { this.options = options; }
+
+  private update(changes: Partial<CallState>) {
+    if (this.closed) return;
+    this.state = { ...this.state, ...changes };
+    this.syncMic();
+    this.options.onState(this.state);
+  }
+
+  async start() {
+    if (this.closed || this.state.phase !== 'ready') return;
+    this.update({ phase: 'starting', issue: undefined });
+    const { audio } = this.options;
+    try {
+      const AudioEngine = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioEngine || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined' || !globalThis.crypto?.randomUUID) {
+        throw new VoiceClientError('unsupported');
+      }
+      this.callId = crypto.randomUUID();
+      this.context = new AudioEngine();
+      void this.context.resume().catch(() => {});
+      audio.setAttribute('playsinline', '');
+      audio.src = SILENT_WAV;
+      void audio.play().catch(() => {});
+      const input = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+      if (this.closed) { input.getTracks().forEach(track => track.stop()); return; }
+      this.stream = input;
+      const tracks = input.getAudioTracks();
+      if (!tracks.length || tracks.some(track => track.readyState === 'ended')) throw new VoiceClientError('microphone');
+      for (const track of tracks) track.addEventListener('ended', this.inputEnded);
+      this.mic = this.context.createMediaStreamSource(input);
+      this.micMeter = this.context.createAnalyser();
+      this.micMeter.fftSize = this.pcm.length;
+      this.mic.connect(this.micMeter); // Never connect the microphone to speakers.
+      this.player = this.context.createMediaElementSource(audio);
+      this.playMeter = this.context.createAnalyser();
+      this.playMeter.fftSize = this.pcm.length;
+      this.player.connect(this.playMeter);
+      this.playMeter.connect(this.context.destination);
+      this.clearPlayer();
+      this.listen({ startedAt: performance.now() });
+      this.frame = requestAnimationFrame(this.measure);
+    } catch (error) {
+      if (!this.closed) this.failStart(error instanceof VoiceClientError ? error.code : 'microphone');
+    }
+  }
+
+  private inputEnded = () => { if (!this.closed) this.failStart('microphone'); };
+  private failStart(issue: VoiceIssue) {
+    this.dispose();
+    this.options.onState({ ...initialCallState, issue });
+  }
+
+  private syncMic() {
+    const { phase, mode, muted } = this.state;
+    const enabled = !this.closed && phase === 'listening' && !muted && (mode === 'auto' || !!this.clip && !this.clip.stopping);
+    for (const track of this.stream?.getAudioTracks() ?? []) if (track.enabled !== enabled) track.enabled = enabled;
+  }
+
+  private measure = (now: number) => {
+    if (this.closed) return;
+    const { phase, mode, muted } = this.state;
+    const micLive = phase === 'listening' && !muted && (mode === 'auto' || this.state.recording);
+    const playerLive = phase === 'speaking' && !!this.objectUrl && !this.options.audio.paused;
+    const meter = micLive && now >= this.micAfter ? this.micMeter : playerLive ? this.playMeter : undefined;
+    if (meter && this.context?.state === 'running') meter.getFloatTimeDomainData(this.pcm);
+    const level = meter && this.context?.state === 'running' ? rms(this.pcm) : 0;
+    const displayLevel = Math.min(level * 8, 1);
+    this.baseLevel += (displayLevel - this.baseLevel) * (displayLevel > this.baseLevel ? .36 : .16);
+    this.options.onLevel(this.baseLevel);
+    if (micLive && mode === 'auto' && now >= this.micAfter && !this.clip?.stopping) {
+      switch (this.vad.sample(level, now)) {
+        case 'start': this.record(); break;
+        case 'send': this.stopClip(true); break;
+        case 'discard': this.stopClip(false); break;
+      }
+    }
+    if (!this.closed) this.frame = requestAnimationFrame(this.measure);
+  };
+
+  private listen(changes: Partial<CallState> = {}, cooldown = 0) {
+    this.vad.reset();
+    this.micAfter = performance.now() + cooldown;
+    this.update({ phase: 'listening', recording: false, needsPlaybackTap: false, ...changes });
+  }
+
+  setMode(mode: CallMode) {
+    if (this.closed || mode === this.state.mode) return;
+    this.stopClip(false);
+    this.vad.reset();
+    this.micAfter = performance.now() + MIC_COOLDOWN_MS;
+    void this.context?.resume().catch(() => {});
+    this.update({ mode, issue: undefined });
+  }
+
+  setMuted(muted: boolean) {
+    if (this.closed || muted === this.state.muted) return;
+    if (muted) this.stopClip(false);
+    this.vad.reset();
+    this.micAfter = performance.now() + MIC_COOLDOWN_MS;
+    if (!muted) void this.context?.resume().catch(() => {});
+    this.update({ muted });
+  }
+
+  manualTalk() {
+    if (this.closed || this.state.phase !== 'listening' || this.state.mode !== 'manual' || this.state.muted) return;
+    if (this.clip) this.stopClip(performance.now() - this.clip.started >= MIN_MANUAL_MS);
+    else this.record();
+  }
+
+  private record() {
+    if (this.clip || this.closed || !this.stream || this.state.phase !== 'listening' || this.state.muted) return;
+    let clip: Clip | undefined;
+    try {
+      void this.context?.resume().catch(() => {});
+      const mimeType = recorderMime(type => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(this.stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 64_000 });
+      const item: Clip = { recorder, chunks: [], bytes: 0, started: performance.now(), stopping: false, send: false };
+      clip = this.clip = item;
+      this.syncMic();
+      recorder.ondataavailable = ({ data }) => {
+        if (this.closed || this.clip !== item || !data.size || (item.stopping && !item.send)) return;
+        item.bytes += data.size;
+        if (item.bytes > MAX_AUDIO_BYTES) {
+          item.chunks = [];
+          item.send = false;
+          this.stopClip(false, 'clip');
+          return;
+        }
+        item.chunks.push(data);
+      };
+      recorder.onstop = () => this.finishClip(item);
+      recorder.onerror = () => this.stopClip(false, 'recording');
+      recorder.start(250);
+      item.timer = setTimeout(() => this.stopClip(this.state.mode === 'manual' || this.vad.hasSpeech()), MAX_RECORDING_MS);
+      this.update({ recording: true, issue: undefined });
+    } catch {
+      if (clip) this.releaseClip(clip);
+      this.vad.reset();
+      this.micAfter = performance.now() + 750;
+      this.update({ recording: false, issue: 'recording' });
+    }
+  }
+
+  private stopClip(send: boolean, issue?: VoiceIssue) {
+    const clip = this.clip;
+    if (!clip) return;
+    if (issue) this.update({ issue });
+    if (clip.stopping) return;
+    clip.stopping = true;
+    clip.send = send && !this.closed;
+    clearTimeout(clip.timer);
+    if (clip.send) this.update({ phase: 'thinking', recording: false });
+    else this.update({ recording: false });
+    if (clip.recorder.state !== 'inactive') {
+      // If a browser never signals completion, recover instead of leaving the call stuck.
+      clip.timer = setTimeout(() => {
+        if (this.clip !== clip) return;
+        this.releaseClip(clip);
+        this.listen({ issue: 'recording' });
+      }, 2500);
+      try { clip.recorder.stop(); return; } catch { clip.send = false; }
+    }
+    this.finishClip(clip);
+  }
+
+  private releaseClip(clip: Clip) {
+    clearTimeout(clip.timer);
+    clip.recorder.ondataavailable = clip.recorder.onstop = clip.recorder.onerror = null;
+    if (this.clip === clip) this.clip = undefined;
+    this.syncMic();
+  }
+
+  private finishClip(clip: Clip) {
+    if (this.clip !== clip || this.closed) return;
+    this.releaseClip(clip);
+    if (!clip.send || !clip.bytes) {
+      this.listen({ ...(clip.send ? { issue: 'recording' as const } : {}) }, this.state.issue ? 750 : 0);
+      return;
+    }
+    const audio = new Blob(clip.chunks, { type: clip.recorder.mimeType || clip.chunks[0]?.type });
+    void this.exchange(audio);
+  }
+
+  private async exchange(audio: Blob) {
+    const turn = new AbortController();
+    this.turn = turn;
+    const { signal } = turn;
+    const { language, gender, onCaption, onMessage } = this.options;
+    let stage: VoiceIssue = 'transcribe';
+    try {
+      const content = await requestTranscription(audio, language, signal);
+      signal.throwIfAborted();
+      if (!content) return;
+      if (isPrivateSpeech(content)) throw new VoiceClientError('private');
+      stage = 'reply';
+      onCaption({ role: 'user', text: content });
+      const { text, sources } = await requestVoiceReply({ messageId: crypto.randomUUID(), callId: this.callId, language, content }, signal, onMessage);
+      signal.throwIfAborted();
+      this.completed++;
+      onCaption({ role: 'assistant', text, sources });
+      stage = 'playback';
+      this.update({ phase: 'speaking' });
+      const readable = spokenText(text);
+      if (!readable) return;
+      const playback = await requestVoiceAudio(readable, language, gender, signal).catch(error => {
+        signal.throwIfAborted();
+        if (error instanceof VoiceClientError) throw error;
+        return null;
+      });
+      signal.throwIfAborted();
+      if (playback) {
+        try { await this.play(playback, signal); return; }
+        catch { signal.throwIfAborted(); this.clearPlayer(); }
+      }
+      await this.synthesize(readable, signal);
+    } catch (error) {
+      if (!signal.aborted && !this.closed) this.update({ issue: error instanceof VoiceClientError ? error.code : stage });
+    } finally {
+      if (this.turn === turn) {
+        this.turn = undefined;
+        this.clearPlayer();
+        this.listen({}, stage === 'playback' ? MIC_COOLDOWN_MS : 0);
+      }
+    }
+  }
+
+  private play(blob: Blob, signal: AbortSignal): Promise<void> {
+    const { audio } = this.options;
+    this.objectUrl = URL.createObjectURL(blob);
+    audio.src = this.objectUrl;
+    return waitForPlayback(signal, finish => {
+      const ended = () => finish();
+      const failed = () => finish(new VoiceClientError('playback'));
+      audio.addEventListener('ended', ended);
+      audio.addEventListener('error', failed);
+      const attempt = (retry: boolean) => {
+        // Don't await resume: a route/suspension can leave that pending or lose the gesture.
+        void this.context?.resume().catch(() => {});
+        void audio.play().catch(error => {
+          if (signal.aborted) return;
+          if (!retry && error?.name === 'NotAllowedError') {
+            this.playbackGesture = () => attempt(true);
+            this.update({ needsPlaybackTap: true });
+          } else failed();
+        });
+      };
+      attempt(false);
+      return () => {
+        this.playbackGesture = undefined;
+        audio.removeEventListener('ended', ended);
+        audio.removeEventListener('error', failed);
+      };
+    });
+  }
+
+  private synthesize(text: string, signal: AbortSignal): Promise<void> {
+    const synth = window.speechSynthesis;
+    if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return Promise.reject(new VoiceClientError('playback'));
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = this.options.language === 'ar' ? 'ar-EG' : 'en-US';
+    const voices = synth.getVoices().filter(voice => voice.localService);
+    utterance.voice = voices.find(voice => voice.lang.toLowerCase() === utterance.lang.toLowerCase()) ??
+      voices.find(voice => voice.lang.toLowerCase().split(/[-_]/)[0] === this.options.language) ?? null;
+    this.browserSpeaking = true;
+    return waitForPlayback(signal, finish => {
+      utterance.onend = () => { this.browserSpeaking = false; finish(); };
+      utterance.onerror = () => { this.browserSpeaking = false; finish(new VoiceClientError('playback')); };
+      synth.speak(utterance);
+      return () => { utterance.onend = utterance.onerror = null; };
+    });
+  }
+
+  private clearPlayer() {
+    const { audio } = this.options;
+    audio.pause();
+    if (audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
+    if (this.objectUrl) { URL.revokeObjectURL(this.objectUrl); this.objectUrl = undefined; }
+    if (this.browserSpeaking) { this.browserSpeaking = false; window.speechSynthesis?.cancel(); }
+  }
+
+  allowPlayback() {
+    const retry = this.playbackGesture;
+    if (this.closed || !retry) return;
+    this.playbackGesture = undefined;
+    this.update({ needsPlaybackTap: false });
+    retry();
+  }
+
+  interrupt() {
+    if (this.closed || this.state.phase !== 'speaking') return;
+    this.turn?.abort();
+    this.turn = undefined;
+    this.clearPlayer();
+    this.listen({ issue: undefined }, MIC_COOLDOWN_MS);
+    if (this.state.mode === 'manual' && !this.state.muted) this.manualTalk();
+  }
+
+  hangUp(): Promise<Message | null> {
+    const duration = this.state.startedAt === null ? 0 : Math.max(0, Math.round(performance.now() - this.state.startedAt));
+    const eligible = !this.closed && this.completed >= 2;
+    this.dispose();
+    // Deliberately separate from the call's abort scope: explicit hang-up can unmount the overlay.
+    return eligible ? requestCallSummary(this.callId, duration).catch(() => null) : Promise.resolve(null);
+  }
+
+  dispose() {
+    if (this.closed) return;
+    this.closed = true;
+    this.turn?.abort();
+    this.turn = undefined;
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    if (this.clip) {
+      const clip = this.clip;
+      this.releaseClip(clip);
+      try { if (clip.recorder.state !== 'inactive') clip.recorder.stop(); } catch { /* already stopped */ }
+    }
+    for (const track of this.stream?.getTracks() ?? []) {
+      track.removeEventListener('ended', this.inputEnded);
+      track.stop();
+    }
+    this.clearPlayer();
+    for (const node of [this.mic, this.player, this.micMeter, this.playMeter]) node?.disconnect();
+    void this.context?.close().catch(() => {});
+  }
+}
+
+function waitForPlayback(signal: AbortSignal, register: (finish: (error?: Error) => void) => () => void) {
+  return new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    let cleanup: (() => void) | undefined;
+    let settled = false;
+    function finish(error?: Error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      cleanup?.();
+      if (error) reject(error); else resolve();
+    }
+    const abort = () => finish(new DOMException('Call playback stopped', 'AbortError'));
+    const timer = setTimeout(() => finish(new VoiceClientError('playback')), PLAYBACK_LIMIT_MS);
+    signal.addEventListener('abort', abort, { once: true });
+    try { cleanup = register(finish); if (settled) cleanup(); }
+    catch { finish(new VoiceClientError('playback')); }
+  });
+}

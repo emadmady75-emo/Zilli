@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { soul } from '../src/lib/ai/soul.ts';
+import { exactLocalTime } from '../src/lib/ai/local-context.ts';
+import { voiceChatRequest, focusCurrentAttachment } from '../src/lib/voice/channel.ts';
+
+const id='19f2b9d3-6c68-434b-a031-ff64dc48f625';
+const partner={nickname:'عماد',name:'نور',gender:'female',userGender:'male',language:'ar'};
+const request={channel:'voice_call',callId:id};
+
+test('voice prompts stay spoken alongside Cairo time, hot memory and the tuner',()=>{
+  const clock=exactLocalTime('Africa/Cairo','2026-12-01T10:00:00Z',new Date('2026-12-01T10:00:00Z'));
+  const prompt=soul(partner,false,{bio_summary:'مستشار تقني'},clock,{mood:45,honesty:65,replyLength:97},{channel:'voice_call'});
+  assert.match(prompt,/VOICE CALL MODE/);
+  assert.match(prompt,/1 to 3 short spoken sentences/);
+  assert.match(prompt,/No Markdown.*raw URLs/);
+  assert.match(prompt,/Egyptian Arabic/);
+  assert.match(prompt,/Africa\/Cairo/);
+  assert.match(prompt,/مستشار تقني/);
+  assert.match(prompt,/97\/100/);
+  assert.doesNotMatch(soul(partner,false),/VOICE CALL MODE/);
+});
+
+test('the attachment turn cannot inherit unrelated conversation text',()=>{
+  const current={role:'user',content:'What does this screenshot show?',inlineData:[{mimeType:'image/png',data:'synthetic'}]};
+  const result=focusCurrentAttachment(current);
+  assert.deepEqual(result,[current]);
+  const prompt=soul(partner,false,undefined,undefined,undefined,{currentAttachment:true});
+  assert.match(prompt,/CURRENT ATTACHMENT TURN/);
+  assert.match(prompt,/Do not apologize for or re-answer unrelated/);
+});
+
+test('voice binds only a valid call and accepts no file or retry substitution',()=>{
+  assert.deepEqual(voiceChatRequest(request,'message',0),{kind:'voice',callId:id});
+  assert.deepEqual(voiceChatRequest({},'retry',0),{kind:'chat'});
+  assert.deepEqual(voiceChatRequest({...request,callId:{}},'message',0),{kind:'invalid'});
+  assert.deepEqual(voiceChatRequest(request,'message',1),{kind:'invalid'});
+  assert.deepEqual(voiceChatRequest(request,'retry',0),{kind:'invalid'});
+  assert.deepEqual(voiceChatRequest({callId:id},'message',0),{kind:'invalid'});
+});
