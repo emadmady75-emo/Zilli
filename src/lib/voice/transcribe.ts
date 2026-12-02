@@ -8,6 +8,17 @@ const extensions: ReadonlyMap<string, string> = new Map([
 ]);
 const groqEndpoint = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const arabicPrompt = 'حوار مصري عامي طبيعي، بعلامات ترقيم خفيفة.';
+export type WhisperPersona = {nickname:string;companionName:string;userGender:'male'|'female';companionGender:'male'|'female'};
+
+export function egyptianWhisperPrompt(persona?: WhisperPersona | null) {
+  if (!persona) return arabicPrompt;
+  const name = (value:string) => Array.from(value.replace(/[^\p{L}\p{M}\p{N} ]+/gu,' ').replace(/\s+/gu,' ').trim()).slice(0,28).join('');
+  const nickname = name(persona.nickname), companion = name(persona.companionName);
+  if (!nickname || !companion) return arabicPrompt;
+  const state = persona.userGender==='female'?'كويسة':'كويس';
+  const check = persona.companionGender==='female'?'طمنيني عليكي':'طمني عليك';
+  return `محادثة بالعامية المصرية بين ${nickname} و${companion}. إزيك يا ${companion}، أخبارك إيه؟ أنا ${state} الحمد لله، ${check}.`;
+}
 
 type Segment = { no_speech_prob?: unknown; avg_logprob?: unknown; end?: unknown };
 type GroqResult = { text?: unknown; duration?: unknown; segments?: unknown };
@@ -27,10 +38,11 @@ function transcription(result: GroqResult) {
   return {text, durationMs:Math.round(seconds * 1000)};
 }
 
-export function createTranscribeHandler({owner, env = process.env, fetcher = fetch}: {
-  owner: VoiceOwner; env?: VoiceEnvironment; fetcher?: VoiceFetcher;
+export function createTranscribeHandler({owner, loadPersona, env = process.env, fetcher = fetch}: {
+  owner: VoiceOwner; loadPersona?: (id:string,signal:AbortSignal)=>Promise<WhisperPersona|null>;
+  env?: VoiceEnvironment; fetcher?: VoiceFetcher;
 }) {
-  return guardVoicePost(owner, env, async request => {
+  return guardVoicePost(owner, env, async (request,ownerId) => {
     if (mediaType(request.headers.get('content-type')) !== 'multipart/form-data') return voiceIssue('invalid', 415);
     let form: FormData;
     try {
@@ -59,9 +71,13 @@ export function createTranscribeHandler({owner, env = process.env, fetcher = fet
     body.set('response_format', 'verbose_json');
     body.set('timestamp_granularities[]', 'segment');
     if (language) body.set('language', language);
-    if (language === 'ar') body.set('prompt', arabicPrompt);
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
     try {
+      if (language === 'ar') {
+        const profileSignal=AbortSignal.any([signal,AbortSignal.timeout(1200)]);
+        const persona=await loadPersona?.(ownerId,profileSignal).catch(()=>null);
+        body.set('prompt',egyptianWhisperPrompt(persona));
+      }
       signal.throwIfAborted();
       const upstream = await fetcher(groqEndpoint, {
         method:'POST', headers:{Authorization:`Bearer ${key}`}, body, signal, redirect:'error',

@@ -34,6 +34,17 @@ test('the attachment turn cannot inherit unrelated conversation text',()=>{
   assert.match(prompt,/Do not apologize for or re-answer unrelated/);
 });
 
+test('native audio uses gendered examples and preserves nickname without speaking metadata',()=>{
+  const native=soul({...partner,nickname:'عمدة'},false,undefined,undefined,undefined,{channel:'voice_call',nativeAudio:true});
+  assert.match(native,/سامعاك، شايفاك، فاهماك، معاك/);
+  assert.match(native,/عمدة/);
+  assert.match(native,/tanween/);
+  assert.doesNotMatch(native,/\[\[(?:MOOD|REACT):/);
+  const classic=soul({...partner,gender:'male',userGender:'female'},false,undefined,undefined,undefined,{channel:'voice_call'});
+  assert.match(classic,/سامعِك، شايفِك، فاهمِك، معاكي/);
+  assert.match(classic,/\[\[MOOD:/);
+});
+
 test('voice binds only a valid call and accepts no file or retry substitution',()=>{
   assert.deepEqual(voiceChatRequest(request,'message',0),{kind:'voice',callId:id});
   assert.deepEqual(voiceChatRequest({},'retry',0),{kind:'chat'});

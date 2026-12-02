@@ -14,7 +14,7 @@ export const voiceIssue = (code: string, status: number) => voiceJson({code}, st
 export const isVoiceLanguage = (value: unknown): value is VoiceLanguage => value === 'ar' || value === 'en';
 export const mediaType = (value: string | null) => value?.split(';', 1)[0].trim().toLowerCase();
 
-export function guardVoicePost(owner: VoiceOwner, env: VoiceEnvironment, handle: (request: Request) => Promise<Response>) {
+export function guardVoicePost(owner: VoiceOwner, env: VoiceEnvironment, handle: (request: Request, ownerId: string) => Promise<Response>) {
   return async (request: Request) => {
     const expected = env.MARED_APP_URL || new URL(request.url).origin;
     const site = request.headers.get('sec-fetch-site');
@@ -22,8 +22,9 @@ export function guardVoicePost(owner: VoiceOwner, env: VoiceEnvironment, handle:
       return voiceIssue('unauthorized', 403);
     }
     try {
-      if (!await owner()) return voiceIssue('unauthorized', 401);
-      return await handle(request);
+      const ownerId = await owner();
+      if (!ownerId) return voiceIssue('unauthorized', 401);
+      return await handle(request, ownerId);
     } catch {
       return voiceIssue('unavailable', 503);
     }

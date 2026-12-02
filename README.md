@@ -1,4 +1,4 @@
-# ظلّي | Zilli · Sprint 8
+# ظلّي | Zilli · Sprint 8.5
 
 Arabic-first companion PWA with streaming chat, a user-editable Memory Mirror, and opt-in Pulse. Chat data is never cached by the service worker.
 
@@ -57,6 +57,8 @@ Voice calls start only after the mic permission gesture. Auto sends after 1.1 se
 For Sprint 8 on the existing Zilli project, apply **only** `supabase/migrations/016_reactions_and_reply.sql` before deploying the new code. Local preview upgrades its schema when started; keep the existing ignored JSON snapshot. The migration adds optional reactions and quotes without rewriting old message content.
 
 Voice synthesis now tries Edge first, unless ElevenLabs is explicitly configured. Gemini is the server fallback; browser speech is last. Set `VOICE_TTS_PRIMARY=gemini_tts` to swap the two server priorities. The existing `VOICE_TTS_PROVIDER=edge` and `browser` overrides still force those paths. Turn on Captions to see which engine started reply playback. Short Edge thinking clips are fixed phrases shared across users; they do not contain user text or consume LLM tokens. Test perceived latency and playback on desktop Chrome and a physical iPhone before calling voice behavior verified.
+
+Sprint 8.5 needs no additional migration. Set `GEMINI_LIVE_ENABLED=on` in the chosen deployment to opt in to hybrid voice. The server-only `GEMINI_LIVE_MODEL` defaults to `gemini-4-live` and uses the existing `GEMINI_API_KEY` to mint a single-use token. With Live enabled, unmuted audio goes directly from the browser to Google; Zilli saves completed transcript pairs, not audio. Do not speak vault secrets on a call. The classic path remains available and takes over when Live is unavailable or disconnects. An interrupted or incomplete utterance may need to be repeated after handoff; the call ID, saved timeline, and summary are preserved.
 
 Under **Authentication → URL Configuration**, set **Site URL** to `http://localhost:3000` for local-only setup and add the exact redirect `http://localhost:3000/auth/callback`. If email confirmation is enabled, the app uses a PKCE callback: open the confirmation link in the same browser profile that signed up. For a deployment, set the permanent HTTPS origin in both Supabase and `MARED_APP_URL`; don't accept arbitrary wildcard redirects.
 

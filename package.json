@@ -17,6 +17,7 @@
     "test:browser:sprint6": "node tests/sprint6-workspace-browser.mjs"
   },
   "dependencies": {
+    "@google/genai": "3.6.1",
     "@simplewebauthn/browser": "14.0.0",
     "@simplewebauthn/server": "14.1.0",
     "@supabase/ssr": "0.12.7",

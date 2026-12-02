@@ -45,6 +45,7 @@ const COPY = {
   },
 } as const;
 const PROVIDER_LABELS: Record<VoiceProvider, { en: string; ar: string }> = {
+  gemini_live: { en: 'Voice: gemini_live', ar: 'الصوت: gemini_live' },
   gemini_tts: { en: 'Gemini TTS', ar: 'Gemini TTS' },
   elevenlabs: { en: 'ElevenLabs', ar: 'ElevenLabs' },
   edge_tts: { en: 'Edge TTS', ar: 'Edge TTS' },
@@ -205,11 +206,12 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
             <div role="status">
               {caption ? <>
                 <strong><bdi>{caption.role === 'user' ? copy.you : name}</bdi></strong>
-                {caption.role === 'assistant' && state.provider && <small className={styles.provider} title={copy.voiceEngine}>
+                {caption.role === 'assistant' && state.provider && state.provider !== 'gemini_live' && <small className={styles.provider} title={copy.voiceEngine}>
                   <bdi>{PROVIDER_LABELS[state.provider][language]}</bdi>
                 </small>}
                 <p dir="auto">{caption.text}</p>
               </> : <p>{copy.captionsEmpty}</p>}
+              {state.provider === 'gemini_live' && <small className={styles.provider} title={copy.voiceEngine}><bdi>{PROVIDER_LABELS.gemini_live[language]}</bdi></small>}
             </div>
             {!!caption?.sources?.length && <ul aria-label={copy.sources}>
               {caption.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer"><bdi>{source.title}</bdi></a></li>)}

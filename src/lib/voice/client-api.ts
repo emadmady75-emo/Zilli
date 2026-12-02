@@ -7,7 +7,7 @@ import { MAX_AUDIO_BYTES } from './client.ts';
 type Language = 'ar' | 'en';
 type Gender = 'male' | 'female';
 type ServerVoiceProvider = 'gemini_tts' | 'elevenlabs' | 'edge_tts';
-export type VoiceProvider = ServerVoiceProvider | 'browser_fallback';
+export type VoiceProvider = ServerVoiceProvider | 'browser_fallback' | 'gemini_live';
 type VoiceAudio = { blob: Blob; provider?: ServerVoiceProvider };
 const SPEAK_TIMEOUT_MS = 18_000; // Allow the ~15s server waterfall to finish, with room for transfer.
 const FILLER_TIMEOUT_MS = 8_000;
@@ -188,4 +188,37 @@ export async function requestCallSummary(callId: string, durationMs: number, req
     const message = messageFrom(record(await response.json())?.message, 'assistant');
     return message?.mood_tag === 'call_summary' ? message : null;
   });
+}
+
+export type LiveCredential = {token:string;model:string};
+export async function requestLiveToken(parent:AbortSignal):Promise<LiveCredential|null> {
+  return bounded(4_000,parent,async signal=>{
+    const response=await fetch('/api/voice/live-token',{
+      ...json({timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Africa/Cairo',clientIsoTime:new Date().toISOString()}),signal,
+    });
+    if (!response.ok) return null;
+    const data=record(await response.json());
+    if (data?.fallback || typeof data?.token!=='string' || !data.token.startsWith('auth_tokens/')
+      || typeof data.model!=='string' || !data.model || typeof data.expiresAt!=='string' || !(Date.parse(data.expiresAt)>Date.now())) return null;
+    return {token:data.token,model:data.model};
+  });
+}
+
+export async function requestLiveTurn(fields:{callId:string;turnId:string;userText:string;assistantText:string},parent:AbortSignal) {
+  for(let i=0;i<2;i++) {
+    try {
+      return await bounded(3_500,parent,async signal=>{
+        const response=await fetch('/api/voice/live-turn',{...json(fields),signal});
+        if ([409,502,503,504].includes(response.status)) throw new Error('Retryable voice persistence');
+        if (!response.ok) return null;
+        const data=record(await response.json());
+        const user=messageFrom(data?.user,'user'), assistant=messageFrom(data?.assistant,'assistant');
+        return user?.id===fields.turnId && assistant ? [user,assistant] as const:null;
+      });
+    } catch {
+      if (parent.aborted || i===1) return null;
+      await new Promise(resolve=>setTimeout(resolve,350));
+    }
+  }
+  return null;
 }

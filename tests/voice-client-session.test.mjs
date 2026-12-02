@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
 import { VoiceCallSession } from '../src/lib/voice/client-call.ts';
 
-function browser(t) {
+function browser(t, live = false) {
   let pendingFrame, fetchPaths = [], recorders = [], analyserCount = 0, time = 1_000, level = 0, context, element = new EventTarget(), speechCalls = [], requestedPermissions = 0;
   let playerReply = () => new Response(new Blob(['audio'],{type:'audio/mpeg'}), {headers:{'X-Zilli-TTS-Provider':'edge_tts'}});
   let fillerReply = () => new Response(null,{status:204});
@@ -14,6 +14,14 @@ function browser(t) {
   t.mock.method(globalThis.performance,'now',()=>time);
   t.mock.method(globalThis,'fetch',async (path,options)=>{
     fetchPaths.push({path,options});
+    if (path==='/api/voice/live-token') return Response.json(live
+      ? {token:'auth_tokens/fixture',model:'gemini-4-live',voiceName:'Aoede',expiresAt:new Date(Date.now()+60_000).toISOString()}
+      : {fallback:true,reason:'disabled'});
+    if (path==='/api/voice/live-turn') {
+      const {turnId,userText,assistantText}=JSON.parse(options.body);
+      const item={id:turnId,role:'user',content:userText,mood_tag:'voice_call',created_at:'2026-12-02'};
+      return Response.json({user:item,assistant:{...item,id:crypto.randomUUID(),role:'assistant',content:assistantText}});
+    }
     if (path.startsWith('/api/voice/filler?')) return fillerReply(new URLSearchParams(path.split('?')[1]), options);
     if (path==='/api/voice/transcribe') return Response.json({text:'Hello'});
     if (path==='/api/chat') {
@@ -35,7 +43,7 @@ function browser(t) {
       close(){this.state='closed';return Promise.resolve();}
       createMediaStreamSource(){return {connect(){},disconnect(){}};}
       createMediaElementSource(){return {connect(){},disconnect(){}};}
-      createAnalyser(){analyserCount++; return {fftSize:8,connect(){},disconnect(){},getFloatTimeDomainData(data){data.fill(level);}};}
+      createAnalyser(){analyserCount++; return {fftSize:8,outputs:[],connect(node){this.outputs.push(node);},disconnect(){this.outputs=[];},getFloatTimeDomainData(data){data.fill(level);}};}
     },speechSynthesis:{getVoices:()=>[],cancel(){speechCalls.push('cancel');},speak(utterance){speechCalls.push(utterance);}}},
     SpeechSynthesisUtterance:class { constructor(text){this.text=text;} },
     MediaRecorder: class {
@@ -108,7 +116,7 @@ const options = (fixture, hooks={})=>({audio:fixture.element,language:'en',gende
   session.dispose();
   assert.equal(fixture.track.stopped,true);
   assert.equal(fixture.context.state,'closed');
-  assert.ok(fixture.fetchPaths.every(({path})=>path.startsWith('/api/voice/filler?')));
+  assert.ok(fixture.fetchPaths.every(({path})=>path==='/api/voice/live-token'||path.startsWith('/api/voice/filler?')));
 });
 
  test('closing before permission resolves stops the late-arriving stream without summary', async t=>{
@@ -121,7 +129,7 @@ const options = (fixture, hooks={})=>({audio:fixture.element,language:'en',gende
   share(fixture.stream);
   await start;
   assert.equal(fixture.track.stopped,true);
-  assert.ok(fixture.fetchPaths.every(({path})=>path.startsWith('/api/voice/filler?')));
+  assert.ok(fixture.fetchPaths.every(({path})=>path==='/api/voice/live-token'||path.startsWith('/api/voice/filler?')));
 });
 
  test('explicit hang-up closes media and returns a saved card only after two completed exchanges', async t=>{
@@ -146,6 +154,40 @@ const options = (fixture, hooks={})=>({audio:fixture.element,language:'en',gende
   const summary=JSON.parse(summaries[0].options.body);
   assert.equal(summary.callId,JSON.parse(fixture.fetchPaths.find(({path})=>path==='/api/chat').options.body).callId);
   assert.equal(await session.hangUp(),null);
+});
+
+test('Live turns and silent mid-call fallback keep the same microphone, call ID, and summary', async t=>{
+  const fixture=browser(t,true), states=[], messages=[], mic=[];
+  let callbacks, closed=0, interrupts=0;
+  const session=fixture.createSession(options(fixture,{onState:x=>states.push(x),onMessage:x=>messages.push(x),liveFactory:on=>{
+    callbacks=on;
+    return {start:async()=>{},setMic:x=>mic.push(x),interrupt:()=>{interrupts++;},close:()=>{closed++;},finishInput:()=>{}};
+  }}));
+  await session.start();
+  assert.equal(states.at(-1).provider,'gemini_live');
+  assert.deepEqual(callbacks.analyser.outputs,[],'the native mic must not be routed to speakers');
+  callbacks.onSpeaking(true);
+  assert.equal(fixture.track.enabled,true);
+  session.interrupt();
+  assert.equal(interrupts,1);
+  callbacks.onTurn('Live user','Live assistant');
+  await waitFor(()=>messages.length===2);
+  callbacks.onFailure();
+  assert.equal(closed,1);
+  assert.equal(fixture.requestedPermissions,1);
+  assert.equal(states.at(-1).issue,undefined);
+  session.setMode('manual');
+  fixture.frame(2200,0); session.manualTalk();
+  fixture.frame(2600,0); session.manualTalk();
+  await waitFor(()=>fixture.element.playCalls.length===2);
+  fixture.element.dispatchEvent(new Event('ended'));
+  await waitFor(()=>fixture.element.paused);
+  assert.equal((await session.hangUp())?.mood_tag,'call_summary');
+  const callIds=fixture.fetchPaths.filter(({path})=>['/api/chat','/api/voice/live-turn','/api/voice/summary'].includes(path))
+    .map(({options})=>JSON.parse(options.body).callId);
+  assert.equal(new Set(callIds).size,1);
+  assert.equal(callIds.length,3);
+  assert.ok(mic.includes(true));
 });
 
 test('browser-speech fallback uses the selected locale and interrupt cancels its utterance', async t=>{

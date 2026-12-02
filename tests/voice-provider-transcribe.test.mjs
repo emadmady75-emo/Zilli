@@ -49,6 +49,19 @@ test('transcribes Arabic audio via Groq with segment metadata and a dialect prom
   assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
 });
 
+test('Whisper receives verified Egyptian names and gender without rewriting the transcript', async () => {
+  for (const [userGender, gendered] of [['male', /أنا كويس الحمد لله/], ['female', /أنا كويسة الحمد لله/]]) {
+    const {handle,calls}=harness({text:'أنا كويسة',duration:1},{
+      loadPersona:async id=>{assert.equal(id,'verified-user');return {nickname:'عمدة',companionName:'سوسو',userGender,companionGender:'female'};},
+    });
+    await check(await handle(request(recording(),'ar')),200,{text:'أنا كويسة',durationMs:1000});
+    const prompt=calls[0][1].body.get('prompt');
+    assert.match(prompt,/عمدة وسوسو/);
+    assert.match(prompt,/يا سوسو.+عليكي/);
+    assert.match(prompt,gendered);
+  }
+});
+
 test('drops probable silence without dropping the same confidently spoken phrases', async () => {
   for (const [language,text] of [['en','Thank you.'],['ar','شكراً للمشاهدة']]) {
     for (const [scores, body] of [

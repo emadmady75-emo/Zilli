@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+
+const live = () => import('../src/lib/voice/geminiLiveClient.ts');
+const advance = () => new Promise(resolve => setImmediate(resolve));
+const audio = (data = 'AIAAAA==') => ({ inlineData: { mimeType: 'audio/pcm;rate=24000', data } });
+
+function fixture(t, { worklet = false, addModule = async () => {} } = {}) {
+  const events = { input: [], output: [], turns: [], speaking: [], failures: 0 };
+  const nodes = [], sources = [], worklets = [], sockets = [];
+  const node = (kind) => {
+    const result = { kind, outputs: [], connect(target) { this.outputs.push(target); return target; }, disconnect() { this.outputs = []; } };
+    nodes.push(result);
+    return result;
+  };
+  class Socket {
+    readyState = 0;
+    bufferedAmount = 0;
+    sent = [];
+    constructor(url) { this.url = new URL(url); sockets.push(this); }
+    open() { this.readyState = 1; this.onopen?.(); }
+    receive(message, binary = false) {
+      const json = JSON.stringify(message);
+      this.onmessage?.({ data: binary ? new TextEncoder().encode(json).buffer : json });
+    }
+    send(data) { assert.equal(this.readyState, 1); this.sent.push(JSON.parse(data)); }
+    close() { this.readyState = 3; this.onclose?.(); }
+  }
+  class Worklet {
+    constructor(_context, name) {
+      assert.equal(name, 'gemini-live-input');
+      Object.assign(this, node('worklet'));
+      this.port = { posted: [], postMessage(data) { this.posted.push(data); }, close() { this.closed = true; } };
+      worklets.push(this);
+    }
+  }
+  const globals = worklet ? { WebSocket: Socket, AudioWorkletNode: Worklet } : { WebSocket: Socket };
+  for (const [name, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
+  }
+  const track = { enabled: true, stop() { this.stopped = true; } };
+  const stream = { getAudioTracks: () => [track] };
+  const context = {
+    currentTime: 2, sampleRate: 48000, destination: node('speakers'),
+    close() { this.closed = true; },
+    ...(worklet ? { audioWorklet: { addModule } } : {}),
+    createMediaStreamSource(source) { assert.equal(source, stream); return node('mic'); },
+    createGain() { return Object.assign(node('gain'), { gain: { value: 1 } }); },
+    createScriptProcessor() { return node('script'); },
+    createBuffer(channels, length, rate) {
+      assert.equal(channels, 1);
+      return { get duration() { return length / rate; }, rate, copyToChannel(samples, channel) { assert.equal(channel, 0); this.samples = [...samples]; } };
+    },
+    createBufferSource() {
+      const source = Object.assign(node('output'), { start(at) { this.at = at; }, stop() { this.stopped = true; }, end() { this.onended?.(); } });
+      sources.push(source);
+      return source;
+    },
+  };
+  const analyser = node('analyser');
+  function create(createGeminiLiveClient, hooks = {}) {
+    const client = createGeminiLiveClient({
+      context, stream, analyser, token: 'auth_tokens/mock+/ =', model: 'gemini-test',
+      onInput: text => events.input.push(text), onOutput: text => events.output.push(text),
+      onSpeaking: speaking => events.speaking.push(speaking),
+      onTurn: (...turn) => events.turns.push(turn), onFailure: () => { events.failures++; },
+      ...hooks,
+    });
+    t.after(() => client.close());
+    return client;
+  }
+  function capture(samples = Float32Array.of(-1, -1, -1, .5, .5, .5)) {
+    nodes.find(item => item.kind === 'script')?.onaudioprocess?.({ inputBuffer: { getChannelData: () => samples } });
+  }
+  function content(content) { sockets[0].receive({ serverContent: content }); }
+  return { analyser, capture, content, context, create, events, nodes, sources, track, worklets, get socket() { return sockets[0]; } };
+}
+
+async function connected(t, options) {
+  const { createGeminiLiveClient } = await live();
+  const env = fixture(t, options), client = env.create(createGeminiLiveClient);
+  const startup = client.start();
+  env.socket.open();
+  env.socket.receive({ setupComplete: {} }, true);
+  await startup;
+  return { ...env, socket: env.socket, client };
+}
+
+test('uses constrained v1beta setup and sends mic PCM only after setupComplete and unmute', async t => {
+  const { createGeminiLiveClient } = await live();
+  const env = fixture(t), client = env.create(createGeminiLiveClient);
+  let ready = false;
+  const start = client.start().then(() => { ready = true; });
+  env.socket.open();
+  await advance();
+  env.capture();
+  assert.equal(ready, false);
+  assert.equal(env.socket.url.origin, 'wss://generativelanguage.googleapis.com');
+  assert.equal(env.socket.url.pathname, '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained');
+  assert.equal(env.socket.url.searchParams.get('access_token'), 'auth_tokens/mock+/ =');
+  assert.deepEqual(env.socket.sent, [{ setup: { model: 'models/gemini-test' } }]);
+  client.setMic(true);
+  env.capture();
+  assert.equal(env.socket.sent.length, 1);
+  env.socket.receive({ setupComplete: {} }, true);
+  await start;
+  env.capture();
+  assert.deepEqual(env.socket.sent[1], { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'AIAAQA==' } } });
+  client.setMic(false);
+  client.finishInput();
+  env.capture();
+  assert.deepEqual(env.socket.sent.slice(2), [{ realtimeInput: { audioStreamEnd: true } }]);
+  assert.equal(env.track.enabled, true, 'track belongs to caller');
+  client.setMic(true);
+  env.capture();
+  client.finishInput();
+  assert.deepEqual(env.socket.sent[4], { realtimeInput: { audioStreamEnd: true } });
+});
+
+test('schedules 24 kHz audio gaplessly without routing mic to speakers and completes after playback', async t => {
+  const env = await connected(t);
+  env.content({ inputTranscription: { text: 'أهلًا' }, outputTranscription: { text: 'أنا' }, modelTurn: { parts: [audio()] } });
+  env.content({ inputTranscription: { text: ' بيك' }, outputTranscription: { text: ' سامعاك' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  assert.deepEqual(env.events.input, ['أهلًا', 'أهلًا بيك']);
+  assert.deepEqual(env.events.output, ['أنا', 'أنا سامعاك']);
+  assert.deepEqual(env.events.speaking, [true]);
+  assert.deepEqual(env.events.turns, []);
+  const [first, second] = env.sources;
+  assert.equal(first.buffer.rate, 24000);
+  assert.deepEqual(first.buffer.samples, [-1, 0]);
+  assert.equal(second.at, first.at + first.buffer.duration);
+  assert.deepEqual(first.outputs, [env.context.destination, env.analyser]);
+  assert.deepEqual(env.analyser.outputs, []);
+  const micGate = env.nodes.find(item => item.kind === 'mic').outputs[0];
+  assert.ok(micGate.outputs.includes(env.analyser));
+  const silent = env.nodes.find(item => item.kind === 'script').outputs[0];
+  assert.equal(silent.gain.value, 0);
+  assert.deepEqual(silent.outputs, [env.context.destination]);
+  first.end();
+  assert.deepEqual(env.events.turns, []);
+  second.end();
+  assert.deepEqual(env.events.speaking, [true, false]);
+  assert.deepEqual(env.events.turns, [['أهلًا بيك', 'أنا سامعاك']]);
+  env.content({ turnComplete: true });
+  assert.equal(env.events.turns.length, 1);
+});
+
+test('manual barge-in drops old audio and captions only until turnComplete', async t => {
+  const env = await connected(t);
+  env.content({ inputTranscription: { text: 'old' }, outputTranscription: { text: 'partial' }, modelTurn: { parts: [audio(), audio()] } });
+  env.client.interrupt();
+  assert.ok(env.sources.every(source => source.stopped));
+  assert.deepEqual(env.events.speaking, [true, false]);
+  env.content({ interrupted: true, inputTranscription: { text: 'new' }, outputTranscription: { text: 'ignored' }, modelTurn: { parts: [audio()] } });
+  env.content({ outputTranscription: { text: 'drop also at boundary' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  assert.equal(env.sources.length, 2);
+  assert.ok(!env.events.output.includes('ignored'));
+  assert.deepEqual(env.events.turns, []);
+  env.content({ outputTranscription: { text: 'next' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  env.sources.at(-1).end();
+  assert.deepEqual(env.events.turns, [['new', 'next']]);
+});
+
+test('server interruption flushes queued audio even when the interruption includes additional content', async t => {
+  const env = await connected(t);
+  env.content({ inputTranscription: { text: 'old' }, outputTranscription: { text: 'partial' }, modelTurn: { parts: [audio()] } });
+  env.content({ interrupted: true, turnComplete: true, outputTranscription: { text: 'ignore' }, modelTurn: { parts: [audio()] } });
+  assert.equal(env.sources.length, 1);
+  assert.equal(env.sources[0].stopped, true);
+  assert.deepEqual(env.events.turns, []);
+  env.content({ inputTranscription: { text: 'new' }, outputTranscription: { text: 'next' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  env.sources.at(-1).end();
+  assert.deepEqual(env.events.turns, [['new', 'next']]);
+});
+
+test('barge-in after server completion discards undrained audio without blocking the next turn', async t => {
+  const env = await connected(t);
+  env.content({ inputTranscription: { text: 'old' }, outputTranscription: { text: 'interrupted' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  const stoppedCallback = env.sources[0].onended;
+  env.client.interrupt();
+  stoppedCallback();
+  assert.equal(env.sources[0].stopped, true);
+  assert.deepEqual(env.events.turns, []);
+  env.content({ inputTranscription: { text: 'new' }, outputTranscription: { text: 'next' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  env.sources.at(-1).end();
+  assert.deepEqual(env.events.turns, [['new', 'next']]);
+});
+
+test('publishes a late input transcript before allowing persistence', async t => {
+  const { createGeminiLiveClient } = await live();
+  const env = fixture(t);
+  const client = env.create(createGeminiLiveClient, { onInput: () => client.close() });
+  const ready = client.start();
+  env.socket.open();
+  env.socket.receive({ setupComplete: {} });
+  await ready;
+  env.content({ outputTranscription: { text: 'reply' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  env.sources[0].end();
+  env.content({ inputTranscription: { text: 'rejected by caller' } });
+  assert.deepEqual(env.events.turns, []);
+});
+
+test('interim input revisions update captions but persistence waits for final input', async t => {
+  const env = await connected(t);
+  env.content({ interimInputTranscription: { text: 'يون' } });
+  env.content({ interimInputTranscription: { text: 'يوم جميل' } });
+  env.content({ outputTranscription: { text: 'رد' }, modelTurn: { parts: [audio()] }, turnComplete: true });
+  env.sources[0].end();
+  assert.deepEqual(env.events.input, ['يون', 'يوم جميل']);
+  assert.deepEqual(env.events.turns, []);
+  env.content({ inputTranscription: { text: 'يوم جميل' } });
+  assert.deepEqual(env.events.turns, [['يوم جميل', 'رد']]);
+});
+
+test('backpressure fails once, clears playback and detaches resources without stopping caller media', async t => {
+  const env = await connected(t);
+  env.client.setMic(true);
+  env.content({ modelTurn: { parts: [audio()] } });
+  const lateFailure = env.socket.onclose;
+  env.socket.bufferedAmount = 64 * 1024;
+  env.capture();
+  lateFailure();
+  assert.equal(env.socket.sent.length, 1);
+  assert.equal(env.events.failures, 1);
+  assert.equal(env.socket.readyState, 3);
+  assert.equal(env.sources[0].stopped, true);
+  assert.equal(env.nodes.find(item => item.kind === 'script').onaudioprocess, null);
+  assert.ok(env.nodes.every(node => node.outputs.length === 0));
+  assert.equal(env.track.stopped, undefined);
+  assert.equal(env.context.closed, undefined);
+});
+
+test('times out waiting for setupComplete and never emits duplicate fallback', async t => {
+  const { createGeminiLiveClient } = await live();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = fixture(t), client = env.create(createGeminiLiveClient);
+  const start = client.start();
+  env.socket.open();
+  const queuedClose = env.socket.onclose;
+  t.mock.timers.tick(10_000);
+  await assert.rejects(start, /Gemini Live/);
+  queuedClose();
+  assert.equal(env.events.failures, 1);
+});
+
+test('caller close cancels startup without fallback and ignores delayed worklet setup', async t => {
+  let release;
+  const ready = new Promise(resolve => { release = resolve; });
+  const { createGeminiLiveClient } = await live();
+  const env = fixture(t, { worklet: true, addModule: () => ready });
+  const client = env.create(createGeminiLiveClient);
+  const start = client.start();
+  env.socket.open();
+  env.socket.receive({ setupComplete: {} });
+  await advance();
+  client.close();
+  await assert.rejects(start, /Gemini Live/);
+  release();
+  await advance();
+  assert.equal(env.worklets.length, 0);
+  assert.equal(env.events.failures, 0);
+});
+
+test('worklet never sends stale PCM across a rapid mute/unmute', async t => {
+  const env = await connected(t, { worklet: true });
+  const processor = env.worklets[0];
+  const packet = () => Float32Array.of(1, 1, 1);
+  assert.equal(env.nodes.some(node => node.kind === 'script'), false);
+  env.client.setMic(true);
+  const first = processor.port.posted.at(-1);
+  env.client.setMic(false);
+  env.client.setMic(true);
+  const second = processor.port.posted.at(-1);
+  assert.notEqual(first.generation, second.generation);
+  processor.port.onmessage({ data: { generation: first.generation, samples: packet() } });
+  assert.equal(env.socket.sent.length, 1);
+  processor.port.onmessage({ data: { generation: second.generation, samples: packet() } });
+  assert.equal(env.socket.sent.length, 2);
+  env.client.close();
+  assert.equal(processor.port.onmessage, null);
+  assert.equal(processor.port.closed, true);
+  assert.equal(env.events.failures, 0);
+});
+
+test('blocked worklet module falls back to ScriptProcessor capture', async t => {
+  const env = await connected(t, { worklet: true, addModule: async () => { throw new Error('blocked'); } });
+  env.client.setMic(true);
+  env.capture();
+  assert.equal(env.socket.sent.length, 2);
+  assert.equal(env.worklets.length, 0);
+});
+
+test('the actual worklet discards muted samples and never writes mic audio to output', async () => {
+  let Processor;
+  const posted = [];
+  const source = await readFile(new URL('../public/voice/gemini-live-input.js', import.meta.url), 'utf8');
+  vm.runInNewContext(source, {
+    AudioWorkletProcessor: class { port = { postMessage: value => posted.push(value) }; },
+    registerProcessor: (name, implementation) => { assert.equal(name, 'gemini-live-input'); Processor = implementation; },
+    sampleRate: 16000,
+  });
+  const worklet = new Processor();
+  const run = (length, fill, other = fill) => {
+    const output = new Float32Array(length);
+    worklet.process([[new Float32Array(length).fill(fill), new Float32Array(length).fill(other)]], [[output]]);
+    assert.ok(output.every(value => value === 0));
+  };
+  run(1024, .9);
+  assert.equal(posted.length, 0);
+  worklet.port.onmessage({ data: { active: true, generation: 1 } });
+  run(128, .9);
+  worklet.port.onmessage({ data: { active: false, generation: 2 } });
+  run(1024, .9);
+  worklet.port.onmessage({ data: { active: true, generation: 3 } });
+  run(1024, .1, .4);
+  assert.ok(posted.length > 0);
+  assert.ok(posted.every(({ generation, samples }) => generation === 3 && samples.every(value => value === .25)));
+});

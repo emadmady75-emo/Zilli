@@ -1,5 +1,5 @@
 import { createVad, MAX_AUDIO_BYTES, MAX_RECORDING_MS, recorderMime, rms } from './client.ts';
-import { isPrivateSpeech, requestCallSummary, requestTranscription, requestVoiceAudio, requestVoiceFillers, requestVoiceReply, spokenText, VoiceClientError, type VoiceIssue, type VoiceProvider } from './client-api.ts';
+import { isPrivateSpeech, requestCallSummary, requestLiveToken, requestLiveTurn, requestTranscription, requestVoiceAudio, requestVoiceFillers, requestVoiceReply, spokenText, VoiceClientError, type LiveCredential, type VoiceIssue, type VoiceProvider } from './client-api.ts';
 import type { Source } from '../ai/live-search.ts';
 import type { Message } from '../supabase/types.ts';
 
@@ -18,6 +18,13 @@ export type CallState = {
 export type CallCaption = { role: Message['role']; text: string; sources?: Source[] };
 export const initialCallState: CallState = { phase: 'ready', mode: 'auto', muted: false, recording: false, startedAt: null };
 
+type LiveOptions=LiveCredential & {
+  context:AudioContext;stream:MediaStream;analyser:AnalyserNode;
+  onInput:(text:string)=>void;onOutput:(text:string)=>void;onSpeaking:(active:boolean)=>void;
+  onTurn:(userText:string,assistantText:string)=>void;onFailure:()=>void;
+};
+type LiveEngine={start():Promise<void>;setMic(active:boolean):void;finishInput():void;interrupt():void;close():void};
+
 type Options = {
   audio: HTMLAudioElement;
   language: 'ar' | 'en';
@@ -26,6 +33,7 @@ type Options = {
   onLevel: (level: number) => void;
   onCaption: (caption: CallCaption) => void;
   onMessage: (message: Message) => void;
+  liveFactory?: (options:LiveOptions)=>LiveEngine|Promise<LiveEngine>;
 };
 type Clip = {
   recorder: MediaRecorder; chunks: Blob[]; bytes: number; started: number;
@@ -52,6 +60,7 @@ export class VoiceCallSession {
   private player?: MediaElementAudioSourceNode;
   private micMeter?: AnalyserNode;
   private playMeter?: AnalyserNode;
+  private liveMeter?: AnalyserNode;
   private pcm = new Float32Array(512);
   private frame?: number;
   private baseLevel = 0;
@@ -69,6 +78,12 @@ export class VoiceCallSession {
   private lastFiller?: number;
   private fillerTimer?: ReturnType<typeof setTimeout>;
   private finishFiller?: () => void;
+  private live?: LiveEngine;
+  private liveReady=false;
+  private readonly lifetime=new AbortController();
+  private liveWrites:Promise<void>=Promise.resolve();
+  private pendingLiveWrites=0;
+  private ending=false;
 
   constructor(options: Options) { this.options = options; }
 
@@ -111,11 +126,74 @@ export class VoiceCallSession {
       this.player.connect(this.playMeter);
       this.playMeter.connect(this.context.destination);
       this.clearPlayer();
-      this.listen({ startedAt: performance.now() });
       this.frame = requestAnimationFrame(this.measure);
+      await this.startLive(this.context,input);
+      if (!this.closed && !this.liveReady) this.listen({startedAt:this.state.startedAt??performance.now()});
     } catch (error) {
       if (!this.closed) this.failStart(error instanceof VoiceClientError ? error.code : 'microphone');
     }
+  }
+
+  private async startLive(context:AudioContext,stream:MediaStream) {
+    try {
+      this.syncMic();
+      const connection=await requestLiveToken(this.lifetime.signal);
+      if (!connection || this.closed) return;
+      // Never use playMeter here: its output goes to speakers, and Live also taps the microphone.
+      const analyser=this.liveMeter=context.createAnalyser();
+      analyser.fftSize=this.pcm.length;
+      const factory=this.options.liveFactory;
+      let engine:LiveEngine|undefined;
+      const active=()=>!!engine && this.live===engine && this.liveReady && !this.closed;
+      const config:LiveOptions={...connection,context,stream,analyser,
+        onInput:text=>{
+          if (!active() || this.state.muted) return;
+          if (isPrivateSpeech(text)) {this.fallbackLive();this.update({issue:'private'});return;}
+          this.options.onCaption({role:'user',text});
+        },
+        onOutput:text=>{if (active()) this.options.onCaption({role:'assistant',text});},
+        onSpeaking:speaking=>{if (active()) this.update({phase:speaking?'speaking':'listening',recording:false});},
+        onTurn:(userText,assistantText)=>{if (active()) this.saveLiveTurn(userText,assistantText);},
+        onFailure:()=>{if (engine && this.live===engine) this.fallbackLive();},
+      };
+      engine=factory?await factory(config):await this.createBrowserLive(config);
+      if (this.closed) {engine.close();return;}
+      this.live=engine;
+      await engine.start();
+      if (this.closed || this.live!==engine) return;
+      this.liveReady=true;
+      this.listen({provider:'gemini_live',startedAt:performance.now()});
+    } catch {if (!this.closed && this.live) this.fallbackLive();}
+  }
+
+  private async createBrowserLive(config:LiveOptions):Promise<LiveEngine> {
+    const {createGeminiLiveClient}=await import('./geminiLiveClient.ts');
+    return createGeminiLiveClient(config);
+  }
+
+  private fallbackLive() {
+    const native=this.live;
+    this.live=undefined;
+    this.liveReady=false;
+    native?.close();
+    this.liveMeter?.disconnect();
+    this.liveMeter=undefined;
+    this.listen({provider:undefined,startedAt:this.state.startedAt??performance.now()});
+  }
+
+  private saveLiveTurn(userText:string,assistantText:string) {
+    if (this.pendingLiveWrites>=6 || !userText.trim() || !assistantText.trim() || isPrivateSpeech(userText) || isPrivateSpeech(assistantText)) return;
+    const fields={callId:this.callId,turnId:crypto.randomUUID(),userText,assistantText};
+    this.pendingLiveWrites++;
+    this.liveWrites=this.liveWrites.then(async()=>{
+      const pair=await requestLiveTurn(fields,this.lifetime.signal);
+      if (!pair || this.lifetime.signal.aborted) return;
+      this.completed++;
+      if (!this.closed || this.ending) pair.forEach(this.options.onMessage);
+    }).catch(()=>{}).finally(()=>{
+      this.pendingLiveWrites--;
+      if (!this.closed && !this.liveReady) this.syncMic();
+    });
   }
 
   private inputEnded = () => { if (!this.closed) this.failStart('microphone'); };
@@ -125,23 +203,26 @@ export class VoiceCallSession {
   }
 
   private syncMic() {
-    const { phase, mode, muted } = this.state;
-    const enabled = !this.closed && phase === 'listening' && !muted && (mode === 'auto' || !!this.clip && !this.clip.stopping);
+    const { phase, mode, muted, recording } = this.state;
+    const enabled = !this.closed && !muted && (this.liveReady
+      ? mode==='auto'||recording
+      : !this.pendingLiveWrites && phase === 'listening' && (mode === 'auto' || !!this.clip && !this.clip.stopping));
+    this.live?.setMic(this.liveReady && enabled);
     for (const track of this.stream?.getAudioTracks() ?? []) if (track.enabled !== enabled) track.enabled = enabled;
   }
 
   private measure = (now: number) => {
     if (this.closed) return;
     const { phase, mode, muted } = this.state;
-    const micLive = phase === 'listening' && !muted && (mode === 'auto' || this.state.recording);
-    const playerLive = phase === 'speaking' && !!this.objectUrl && !this.options.audio.paused;
-    const meter = micLive && now >= this.micAfter ? this.micMeter : playerLive ? this.playMeter : undefined;
+    const micLive = !muted && (this.liveReady||phase==='listening') && (mode === 'auto' || this.state.recording);
+    const playerLive = phase === 'speaking' && (this.liveReady || !!this.objectUrl && !this.options.audio.paused);
+    const meter = this.liveReady ? this.liveMeter : playerLive ? this.playMeter : micLive && now >= this.micAfter ? this.micMeter : undefined;
     if (meter && this.context?.state === 'running') meter.getFloatTimeDomainData(this.pcm);
     const level = meter && this.context?.state === 'running' ? rms(this.pcm) : 0;
     const displayLevel = Math.min(level * 8, 1);
     this.baseLevel += (displayLevel - this.baseLevel) * (displayLevel > this.baseLevel ? .36 : .16);
     this.options.onLevel(this.baseLevel);
-    if (micLive && mode === 'auto' && now >= this.micAfter && !this.clip?.stopping) {
+    if (!this.liveReady && !this.pendingLiveWrites && micLive && mode === 'auto' && now >= this.micAfter && !this.clip?.stopping) {
       switch (this.vad.sample(level, now)) {
         case 'start': this.record(); break;
         case 'send': this.stopClip(true); break;
@@ -163,7 +244,8 @@ export class VoiceCallSession {
     this.vad.reset();
     this.micAfter = performance.now() + MIC_COOLDOWN_MS;
     void this.context?.resume().catch(() => {});
-    this.update({ mode, issue: undefined });
+    if (this.liveReady && this.state.recording) this.live?.finishInput();
+    this.update({mode,recording:false,issue:undefined});
   }
 
   setMuted(muted: boolean) {
@@ -172,11 +254,18 @@ export class VoiceCallSession {
     this.vad.reset();
     this.micAfter = performance.now() + MIC_COOLDOWN_MS;
     if (!muted) void this.context?.resume().catch(() => {});
-    this.update({ muted });
+    if (muted && this.liveReady) this.live?.finishInput();
+    this.update({muted,...(this.liveReady&&muted?{recording:false}:{})});
   }
 
   manualTalk() {
     if (this.closed || this.state.phase !== 'listening' || this.state.mode !== 'manual' || this.state.muted) return;
+    if (this.liveReady) {
+      if (this.state.recording) {this.live?.finishInput();this.update({recording:false});}
+      else this.update({recording:true});
+      return;
+    }
+    if (this.pendingLiveWrites) return;
     if (this.clip) this.stopClip(performance.now() - this.clip.started >= MIN_MANUAL_MS);
     else this.record();
   }
@@ -438,6 +527,12 @@ export class VoiceCallSession {
 
   interrupt() {
     if (this.closed || (this.state.phase !== 'speaking' && !this.state.fillerPlaying)) return;
+    if (this.liveReady) {
+      this.live?.interrupt();
+      this.listen();
+      if (this.state.mode==='manual') this.manualTalk();
+      return;
+    }
     this.turn?.abort();
     this.turn = undefined;
     this.stopFiller();
@@ -446,17 +541,24 @@ export class VoiceCallSession {
     if (this.state.mode === 'manual' && !this.state.muted) this.manualTalk();
   }
 
-  hangUp(): Promise<Message | null> {
+  async hangUp(): Promise<Message | null> {
+    if (this.closed) return null;
     const duration = this.state.startedAt === null ? 0 : Math.max(0, Math.round(performance.now() - this.state.startedAt));
-    const eligible = !this.closed && this.completed >= 2;
-    this.dispose();
+    this.ending=true;
+    this.dispose(true);
+    const timeout=setTimeout(()=>this.lifetime.abort(),8_000);
+    try {await this.liveWrites;} finally {clearTimeout(timeout);this.lifetime.abort();}
     // Deliberately separate from the call's abort scope: explicit hang-up can unmount the overlay.
-    return eligible ? requestCallSummary(this.callId, duration).catch(() => null) : Promise.resolve(null);
+    return this.completed>=2 ? requestCallSummary(this.callId, duration).catch(() => null) : null;
   }
 
-  dispose() {
+  dispose(drain=false) {
+    if (!drain) this.lifetime.abort();
     if (this.closed) return;
     this.closed = true;
+    this.live?.close();
+    this.live=undefined;
+    this.liveReady=false;
     this.fillerWarmup.abort();
     this.turn?.abort();
     this.turn = undefined;
@@ -474,7 +576,7 @@ export class VoiceCallSession {
       track.stop();
     }
     this.clearPlayer();
-    for (const node of [this.mic, this.player, this.micMeter, this.playMeter]) node?.disconnect();
+    for (const node of [this.mic, this.player, this.micMeter, this.playMeter, this.liveMeter]) node?.disconnect();
     void this.context?.close().catch(() => {});
   }
 }
