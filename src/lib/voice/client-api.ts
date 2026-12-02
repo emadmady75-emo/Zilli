@@ -10,6 +10,8 @@ type ServerVoiceProvider = 'gemini_tts' | 'elevenlabs' | 'edge_tts';
 export type VoiceProvider = ServerVoiceProvider | 'browser_fallback';
 type VoiceAudio = { blob: Blob; provider?: ServerVoiceProvider };
 const SPEAK_TIMEOUT_MS = 18_000; // Allow the ~15s server waterfall to finish, with room for transfer.
+const FILLER_TIMEOUT_MS = 8_000;
+const MAX_FILLER_BYTES = 128 * 1024;
 export type VoiceIssue = 'microphone' | 'unsupported' | 'recording' | 'clip' | 'transcribe' | 'private' | 'setup' | 'reply' | 'playback';
 export class VoiceClientError extends Error {
   readonly code: VoiceIssue;
@@ -130,19 +132,51 @@ export function spokenText(text: string) {
     .replace(/\s+/gu, ' ').trim();
 }
 
-export async function requestVoiceAudio(text: string, language: Language, companionGender: Gender, parent: AbortSignal, request = fetch): Promise<VoiceAudio | null> {
+export async function requestVoiceFillers(language: Language, gender: Gender, parent: AbortSignal) {
+  return bounded(FILLER_TIMEOUT_MS, parent, async signal => {
+    const url = `/api/voice/filler?${new URLSearchParams({lang:language, gender})}`;
+    const primary = await fetch(`${url}&check=primary`, {cache:'no-store',signal});
+    const voice = primary.headers.get('X-Zilli-TTS-Voice');
+    if (primary.status !== 204 || primary.headers.get('X-Zilli-TTS-Provider') !== 'edge_tts' || !voice) return null;
+    signal.throwIfAborted();
+    const clips = await Promise.all([0,1,2].map(async index => {
+      try {
+        const response = await fetch(`${url}&idx=${index}`, {signal});
+        if (response.status !== 200 || response.headers.get('Content-Type') !== 'audio/mpeg' ||
+            response.headers.get('X-Zilli-TTS-Provider') !== 'edge_tts' || response.headers.get('X-Zilli-TTS-Voice') !== voice ||
+            Number(response.headers.get('Content-Length')) > MAX_FILLER_BYTES) return null;
+        const blob = await response.blob();
+        return blob.size > 0 && blob.size <= MAX_FILLER_BYTES ? blob : null;
+      } catch {
+        return null; // A failed clip is optional, never a call error.
+      }
+    }));
+    return {voice, clips};
+  });
+}
+
+export async function requestVoiceAudio(
+  text: string, language: Language, companionGender: Gender, parent: AbortSignal, request = fetch,
+  onResponse?: (provider: VoiceProvider | undefined, voice: string | null) => void,
+): Promise<VoiceAudio | null> {
   if (isPrivateSpeech(text)) throw new VoiceClientError('private');
   return bounded(SPEAK_TIMEOUT_MS, parent, async signal => {
     const response = await request('/api/voice/speak', { ...json({ text, language, companionGender }), signal });
+    signal.throwIfAborted();
     if (response.status === 401 || response.status === 403) throw new VoiceClientError('playback');
+    const header = response.headers.get('X-Zilli-TTS-Provider');
+    const provider = header === 'gemini_tts' || header === 'elevenlabs' || header === 'edge_tts' ? header : undefined;
     const mime = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-    if (!response.ok || (mime !== 'audio/wav' && mime !== 'audio/mpeg')) return null;
+    if (!response.ok || (mime !== 'audio/wav' && mime !== 'audio/mpeg')) {
+      onResponse?.(header === 'browser_fallback' ? header : undefined, null);
+      return null;
+    }
+    onResponse?.(provider, response.headers.get('X-Zilli-TTS-Voice'));
     const blob = await response.blob();
     if (!blob.size) return null;
-    const provider = response.headers.get('X-Zilli-TTS-Provider');
     return {
       blob: blob.type === mime ? blob : blob.slice(0, blob.size, mime),
-      provider: provider === 'gemini_tts' || provider === 'elevenlabs' || provider === 'edge_tts' ? provider : undefined,
+      provider,
     };
   });
 }

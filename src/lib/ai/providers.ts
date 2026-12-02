@@ -1,5 +1,5 @@
 import { sseData } from './sse.ts';
-import { moodStream, type Mood } from './mood.ts';
+import { moodStream, type Mood, type ReactionEvent } from './mood.ts';
 import { collectWebSources, parseSearchSuggestions, type Source } from './live-search.ts';
 export { needsLiveSearch } from './live-search.ts';
 export type InlineData = {mimeType:string;data:string};
@@ -201,7 +201,7 @@ async function* streamProvider(config:Config, system:string, turns:Turn[], signa
 }
 
 export type WaterfallOptions = {live?:boolean;grounding?:boolean;send?:typeof fetch;recoverAfterOutput?:boolean;reportModel?:boolean;groundedSystem?:string};
-export type WaterfallEvent = {type:'mood';mood:Mood}|{type:'delta';text:string}|{type:'sources';sources:Source[];suggestions?:Source[]}|{type:'reset'}|{type:'model';model:string;provider:string};
+export type WaterfallEvent = {type:'mood';mood:Mood}|{type:'delta';text:string}|{type:'sources';sources:Source[];suggestions?:Source[]}|{type:'reset'}|{type:'model';model:string;provider:string}|ReactionEvent;
 
 const ungroundedLive='This request asks for live information, but you cannot verify current information here. Say that plainly in the user’s language. Do not guess current facts, imply you searched, or invent sources. You may offer timeless context or ask the user to share a source.';
 
@@ -229,11 +229,12 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
         const timeout=()=>attempt.abort(new ProviderError('provider_failed',true));
         const first=setTimeout(timeout,grounded?12_000:7_000), end=setTimeout(timeout,30_000);
         const grounding=grounded?{sources:new Map<string,Source>(),suggestions:[] as Source[],hasWidget:false}:undefined;
-        let visible=false, mood:Mood='copilot', buffered='';
+        let visible=false, mood:Mood='copilot', buffered='', reaction:ReactionEvent|undefined;
         try {
           for await (const event of moodStream(streamProvider(config,grounded?(options.groundedSystem ?? 'Answer naturally in the language of the question. Use Google Search to verify current facts. Start with [[MOOD:copilot]] and a newline.'):prompt,grounded?turns.slice(-1):turns,attemptSignal,options.send,grounding,inlineData))) {
             attemptSignal.throwIfAborted();
             if (event.type==='mood') {mood=event.mood;continue;}
+            if (event.type==='reaction') {reaction=event;continue;}
             if (grounding) {
               buffered+=event.text;
               if (buffered.length>16_000) throw new ProviderError('provider_failed');
@@ -258,6 +259,7 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
             yield {type:'sources',sources:[...grounding.sources.values()],...(grounding.suggestions.length?{suggestions:grounding.suggestions}:{})};
           }
           if (!visible) throw new ProviderError('provider_failed');
+          if (reaction) yield reaction;
           if (options.reportModel) yield {type:'model',model:config.model,provider:config.provider==='gemini'?'Gemini':config.loopback?'Local':config.base.hostname==='api.groq.com'?'Groq':config.base.hostname==='openrouter.ai'?'OpenRouter':'OpenAI-compatible'};
           return;
         } catch (error) {

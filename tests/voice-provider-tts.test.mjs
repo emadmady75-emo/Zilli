@@ -45,13 +45,38 @@ const geminiAudio = (data = pcm.toString('base64'), mimeType = 'audio/L16;codec=
   candidates:[{content:{parts:[{inlineData:{mimeType,data}}]},finishReason:'STOP'}],
 });
 
+test('Edge is the default even with Gemini configured and does not wait for Gemini', async () => {
+  const {handle,calls} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => {
+    calls.push(['gemini']);
+    return geminiAudio();
+  }});
+  await checkAudio(await handle(request()));
+  assert.deepEqual(calls.map(([kind]) => kind), ['edge']);
+});
+
+test('a stalled primary Edge attempt leaves Gemini a live signal', async () => {
+  const attempts = [];
+  let edgeSignal;
+  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, timeoutMs:200,
+    edge:async (_input,signal) => { attempts.push('edge'); edgeSignal = signal; return new Promise(() => {}); },
+    fetcher:async (_url,{signal}) => {
+      attempts.push('gemini');
+      assert.equal(signal.aborted,false);
+      assert.equal(edgeSignal?.aborted,true);
+      return geminiAudio();
+    },
+  });
+  assert.equal((await handle(request())).headers.get(providerHeader),'gemini_tts');
+  assert.deepEqual(attempts,['edge','gemini']);
+});
+
 test('Gemini sends the appropriate voice and speaking directions and returns a playable PCM WAV', async () => {
   for (const [language,companionGender,text,voice,direction] of [
     ['ar','female','مفيش صوت يا عمده','Aoede',/Egyptian Arabic.*tanween/s],
     ['en','male','We can talk','Puck',/natural.*English/is],
   ]) {
     const sent = [];
-    const {handle,calls} = harness({env:{GEMINI_API_KEY:'fixture-gemini'}, fetcher:async (...args) => {
+    const {handle,calls} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture-gemini'}, fetcher:async (...args) => {
       sent.push(args);
       return geminiAudio();
     }});
@@ -93,7 +118,7 @@ test('Gemini sends the appropriate voice and speaking directions and returns a p
 test('the server model override uses Gemini 3.8 structured style and explicitly asks for raw PCM', async () => {
   const model = 'gemini-3.8-flash-lite-tts';
   const sent = [];
-  const {handle} = harness({env:{GEMINI_API_KEY:'fixture', GEMINI_TTS_MODEL:model}, fetcher:async (...args) => {
+  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture', GEMINI_TTS_MODEL:model}, fetcher:async (...args) => {
     sent.push(args);
     return geminiAudio();
   }});
@@ -112,7 +137,7 @@ test('Gemini timeout cancels a stalled body and still leaves Edge a live signal'
   let geminiSignal;
   let bodyCancelled = false;
   let edgeStarted = false;
-  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, timeoutMs:150,
+  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture'}, timeoutMs:150,
     fetcher:async (_url,{signal}) => {
       geminiSignal = signal;
       return new Response(new ReadableStream({cancel(){bodyCancelled = true;}}), {
@@ -134,7 +159,7 @@ test('Gemini timeout cancels a stalled body and still leaves Edge a live signal'
 test('a hung ElevenLabs attempt still allows a Gemini attempt before Edge', async () => {
   const urls = [];
   let elevenSignal;
-  const {handle,calls} = harness({env:{ELEVENLABS_API_KEY:'fixture',GEMINI_API_KEY:'fixture'}, timeoutMs:150,
+  const {handle,calls} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',ELEVENLABS_API_KEY:'fixture',GEMINI_API_KEY:'fixture'}, timeoutMs:150,
     fetcher:async (url,{signal}) => {
       urls.push(new URL(url).hostname);
       if (urls.length === 1) {
@@ -163,18 +188,18 @@ test('rejects malformed or misleading Gemini audio and falls through without lea
     () => geminiAudio(undefined,'audio/L16;rate=24000;channels=2'),
     () => geminiAudio(undefined,'audio/L16;rate=24000=bad'),
   ]) {
-    const {handle,calls} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => fake()});
+    const {handle,calls} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture'}, fetcher:async () => fake()});
     await checkAudio(await handle(request()));
     assert.deepEqual(calls.map(([kind]) => kind),['edge']);
   }
-  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => new Response('private Gemini error',{status:500}),
+  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture'}, fetcher:async () => new Response('private Gemini error',{status:500}),
     edge:async () => {throw new Error('private Edge error');},
   });
   await checkJson(await handle(request()),200,fallback);
 });
 
 test('uses the rate from valid PCM metadata', async () => {
-  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => geminiAudio(undefined,'audio/pcm;rate=16000')});
+  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture'}, fetcher:async () => geminiAudio(undefined,'audio/pcm;rate=16000')});
   const response = await handle(request());
   assert.equal(response.headers.get(providerHeader),'gemini_tts');
   const wav = Buffer.from(await response.arrayBuffer());
@@ -187,7 +212,7 @@ test('Gemini never returns a WAV over 4 MiB including its header', async () => {
   const bodyAtLimit = geminiAudio(Buffer.alloc(limit - 44).toString('base64'));
   const bodyOverLimit = geminiAudio(Buffer.alloc(limit - 42).toString('base64'));
   const replies = [bodyAtLimit,bodyOverLimit];
-  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => replies.shift()});
+  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture'}, fetcher:async () => replies.shift()});
   const response = await handle(request());
   assert.equal(response.headers.get(providerHeader),'gemini_tts');
   assert.equal((await response.arrayBuffer()).byteLength,limit);
@@ -202,14 +227,14 @@ test('Gemini cancels a streamed oversized response even when the advertised leng
     pull(controller){ chunks++; controller.enqueue(chunk); },
     cancel(){ cancelled = true; },
   }), {headers:{'content-type':'application/json','content-length':'1'}});
-  const {handle} = harness({env:{GEMINI_API_KEY:'fixture'}, fetcher:async () => response});
+  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture'}, fetcher:async () => response});
   await checkAudio(await handle(request()));
   assert.equal(cancelled,true);
   assert.ok(chunks >= 6 && chunks <= 7);
 });
 
 test('an invalid Gemini model override skips Gemini rather than sending a request', async () => {
-  const {handle,calls} = harness({env:{GEMINI_API_KEY:'fixture', GEMINI_TTS_MODEL:'gemini-3.8-flash-lite-tts?foo/bar'}});
+  const {handle,calls} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture', GEMINI_TTS_MODEL:'gemini-3.8-flash-lite-tts?foo/bar'}});
   const response = await handle(request());
   assert.equal(response.headers.get(providerHeader),'edge_tts');
   assert.deepEqual(calls.map(([kind]) => kind),['edge']);
@@ -282,7 +307,7 @@ test('reserves time for Edge when ElevenLabs hangs and returns JSON on failure',
 });
 
 test('administrator can override both remote providers with browser-only or Edge-only speech', async () => {
-  const keys = {ELEVENLABS_API_KEY:'fixture',GEMINI_API_KEY:'fixture'};
+  const keys = {VOICE_TTS_PRIMARY:'gemini_tts',ELEVENLABS_API_KEY:'fixture',GEMINI_API_KEY:'fixture'};
   const browserOnly = harness({env:{...keys,VOICE_TTS_PROVIDER:'browser'}});
   await checkJson(await browserOnly.handle(request()),200,fallback);
   assert.deepEqual(browserOnly.calls,[]);

@@ -20,7 +20,10 @@ const fake=httpServer(async(req,res)=>{
     res.end(`data: ${JSON.stringify({choices:[{delta:{content:JSON.stringify(card)},finish_reason:'stop'}]})}\n\ndata: [DONE]\n\n`);return;
   }
   res.writeHead(200,{'Content-Type':'text/event-stream'});
-  res.end(`data: ${JSON.stringify({choices:[{delta:{content:'[[MOOD:copilot]]\nLet’s review the garden plan tomorrow.'}}]})}\n\ndata: [DONE]\n\n`);
+  const text=body.messages.at(-1).content.includes('<quoted_message')
+    ?'[[MOOD:playful]][[REACT:🔥]]\nThat garden idea is a keeper.'
+    :'[[MOOD:copilot]]\nLet’s review the garden plan tomorrow.';
+  res.end(`data: ${JSON.stringify({choices:[{delta:{content:text}}]})}\n\ndata: [DONE]\n\n`);
 });
 await new Promise(r=>fake.listen(0,'127.0.0.1',r));
 const port=await new Promise(r=>{const s=createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});});
@@ -127,6 +130,31 @@ try{
   await savedCard.getByRole('heading',{name:'Garden planning call'}).waitFor();
   assert.equal(await savedCard.getByRole('listitem').count(),2);
   assert.equal(await savedCard.getByText('01:24').count(),1);
-  console.log('PASS: built Zilli call overlay, two authenticated voice turns with deduplicated replay, persisted summary card, and current-only attachment prompt.');
+
+  const original=(await backend.db.query("select id from public.messages where content='Earlier test fixture.'")).rows[0].id;
+  const react=()=>page.request.patch(`${origin}/api/messages/${entries[1].id}/reaction`,{headers:{origin},data:{reaction:'❤️'}});
+  const liked=await react();
+  assert.equal(liked.status(),200,await liked.text());
+  assert.equal((await liked.json()).user_reaction,'❤️');
+  const replyId=uuid();
+  const quoted=await submit({mode:'message',messageId:replyId,replyToMessageId:original,content:'Great news: I finished the garden project. What did you mean here?'});
+  assert.equal(quoted.find(x=>x.type==='user')?.data.reply_to_message_id,original);
+  assert.equal(quoted.find(x=>x.type==='user')?.data.reply_to_preview,'Earlier test fixture.');
+  assert.deepEqual(quoted.find(x=>x.type==='reaction')?.data,{id:replyId,companion_reaction:'🔥'});
+  assert.equal(quoted.find(x=>x.type==='done')?.data.content,'That garden idea is a keeper.');
+  assert.equal(quoted.filter(x=>x.type==='delta').map(x=>x.data.text).join(''),'That garden idea is a keeper.');
+  const quoteRequest=requests.findLast(x=>x.messages.at(-1).content.includes('<quoted_message'));
+  assert.match(quoteRequest.messages.at(-1).content,/<quoted_message sender="assistant">Earlier test fixture\.<\/quoted_message>/);
+  assert.ok(quoteRequest.messages.some(x=>x.content.includes('[User reaction: ❤️]')));
+  const removed=await react();
+  assert.equal(removed.status(),200,await removed.text());
+  assert.equal((await removed.json()).user_reaction,null);
+  const rows=(await backend.db.query('select reply_to_message_id,reply_to_preview,companion_reaction from public.messages where id=$1',[replyId])).rows;
+  assert.deepEqual(rows,[{reply_to_message_id:original,reply_to_preview:'Earlier test fixture.',companion_reaction:'🔥'}]);
+  await page.reload();
+  const quotedBubble=page.locator(`article[data-message-id="${replyId}"]`);
+  await quotedBubble.getByText('Earlier test fixture.',{exact:true}).waitFor();
+  await quotedBubble.getByText('🔥',{exact:true}).waitFor();
+  console.log('PASS: built Zilli voice, attachment, quote context, authenticated reaction toggle and persisted quote/reaction timeline.');
 }catch(error){console.error(output);throw error;}
 finally{await browser?.close();next?.kill();fake.closeAllConnections();await new Promise(r=>fake.close(r));await backend.close();await rm(uploads,{recursive:true,force:true});}

@@ -8,7 +8,7 @@ import { isMood, type Mood } from '@/lib/ai/mood';
 import { sseData } from '@/lib/ai/sse';
 import { replyPacer } from '@/lib/ai/pacing';
 import type { Source } from '@/lib/ai/live-search';
-import { isVaultPlaceholder } from '@/lib/memory/vault';
+import { isVaultPlaceholder, vaultGate } from '@/lib/memory/vault';
 import type { Copy } from '@/lib/i18n/translations';
 import type { Message } from '@/lib/supabase/types';
 import { bridgeLatest, emptyTimeline, mergeMessages, messageDays, receiveLatest, receiveOlder, type MessageCursor, type MessagePage } from '@/lib/timeline/messages';
@@ -25,10 +25,16 @@ import { acceptsAttachment, ATTACHMENT_ACCEPT } from '@/lib/attachments/accept';
 import { PinAttachments, useVisualMemories, VisualMemoryNotice } from './visual-memories';
 import { VoiceCall } from './voice-call';
 import { parseVoiceSummaryCard } from '@/lib/voice/summary-card';
+import { chatRequest, requestUserReaction, type ChatSubmission } from '@/lib/timeline/chat-client';
+import { isReaction, type Reaction } from '@/lib/timeline/reactions';
+import { searchPlaceholders } from '@/lib/ai/quoted-message';
+import { MessageActions, MessageReactionBadges, MessageReactionPicker, messageActionCopy } from './message-actions';
+import { chatQuoteCopy, MessageQuote, ReplyDraft } from './message-quote';
+import './message-actions.css';
 
-type Mode='first_encounter'|'message'|'retry';
 type SessionReply={sessionText?:string;sources?:Source[];suggestions?:Source[]};
-type Event={type:'user';data:Message}|{type:'done';data:Message&SessionReply&{model?:string;provider?:string}}|{type:'reset';data:Record<string,never>}|{type:'mood';data:{mood:Mood}}|{type:'delta';data:{text:string}}|{type:'error';data:{code:string}};
+type Event={type:'user';data:Message}|{type:'done';data:Message&SessionReply&{model?:string;provider?:string}}|{type:'reset';data:Record<string,never>}|{type:'mood';data:{mood:Mood}}|{type:'delta';data:{text:string}}|{type:'error';data:{code:string}}|{type:'reaction';data:{id:string;companion_reaction:Reaction}};
+type DraftQuote={id:string;role:Message['role'];preview:string};
 const errors:Record<string,keyof Copy>={missing_key:'missingKey',invalid_config:'badAiConfig',provider_auth:'providerAuth',rate_limited:'providerBusy',busy:'chatBusy',storage_failed:'failed',vault_retry:'vaultRetry'};
 const fileErrors={invalid_attachment:'invalid',attachment_too_large:'invalid',attachment_not_found:'missing',vision_unavailable:'vision',vault_attachment:'vault'} as const;
 const feeling:Record<Mood,keyof Copy>={anchor:'calm',copilot:'focused',nudge:'spark',playful:'playful'};
@@ -71,8 +77,16 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const [reply,setReply]=useState('');
   const [phase,setPhase]=useState<'idle'|'thinking'|'speaking'>('idle');
   const [incoming,setIncoming]=useState<Mood>();
-  const [chatError,setChatError]=useState<keyof Copy>();
+  const [chatError,setChatError]=useState<keyof Copy|'quoteUnavailable'>();
   const [compact,setCompact]=useState(false);
+  const [draftQuote,setDraftQuote]=useState<DraftQuote|null>(null);
+  const [highlighted,setHighlighted]=useState<string|null>(null);
+  const highlightTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const composer=useRef<HTMLTextAreaElement>(null);
+  const [reactionPicker,setReactionPicker]=useState<string|null>(null);
+  const [reactionError,setReactionError]=useState(false);
+  const [reacting,setReacting]=useState<ReadonlySet<string>>(new Set());
+  const reactionRequests=useRef(new Map<string,AbortController>());
 
   const timeline = useRef<HTMLDivElement>(null);
   const latestRequest=useRef<AbortController|null>(null);
@@ -86,13 +100,15 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const [call,setCall]=useState<{epoch:number}|null>(null);
   const openCall=useCallback(()=>{if(!active.current)setCall({epoch:callEpoch.current});},[]);
   const closeCall=useCallback(()=>setCall(null),[]);
-  const failedSubmission=useRef<{mode:Mode;content?:string;messageId?:string;files?:File[]}|null>(null);
+  const failedSubmission=useRef<ChatSubmission|null>(null);
   const stick=useRef(true);
   const scrollExtent=useRef<number|null>(null);
   const autoEncounter=useRef(false);
   const stageMood=messages.findLast(m=>m.role==='assistant'&&m.mood_tag!=='call_summary')?.mood_tag?.replace(/^voice_/,'');
   const mood=incoming ?? (isMood(stageMood)?stageMood:undefined);
   const pending=phase!=='idle';
+  const quoteNeedsText=!!draftQuote&&files.length>0&&!entry.trim();
+  const canSend=(!!entry.trim()||files.length>0)&&!quoteNeedsText&&!pending&&state==='ready';
   const fileCopy=attachmentCopy[language];
   function stageFiles(incoming:File[]) {
     if(pending||state!=='ready'||!incoming.length)return;
@@ -109,10 +125,67 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const thinking=copy[saved.gender==='female'?'thinkingFemale':'thinking'];
   const speaking=copy[saved.gender==='female'?'speakingFemale':'speaking'];
   const days=useMemo(()=>messageDays(messages,language),[messages,language]);
+  const messageIndex=useMemo(()=>new Map(messages.map(message=>[message.id,message])),[messages]);
+  const quotePreviews=useMemo(()=>new Map(messages.map(message=>[message.id,quotePreview(message)])),[messages]);
   const clock=useMemo(()=>new Intl.DateTimeFormat(language,{hour:'numeric',minute:'2-digit'}),[language]);
+  const sender=(role:Message['role'])=>role==='user'?copy.you:saved.name;
   const addMessage=useCallback((message:Message)=>{
     setHistoryPage(history=>({...history,messages:mergeMessages(history.messages,[message])}));
   },[]);
+  const patchMessage=useCallback((id:string,fields:Partial<Pick<Message,'user_reaction'|'companion_reaction'>>)=>{
+    setHistoryPage(history=>{
+      const index=history.messages.findIndex(message=>message.id===id);
+      if (index<0) return history;
+      const messages=history.messages.slice();
+      messages[index]={...messages[index],...fields};
+      return {...history,messages};
+    });
+  },[]);
+  const stopReactions=useCallback(()=>{
+    for (const request of reactionRequests.current.values()) request.abort();
+    reactionRequests.current.clear();
+  },[]);
+  async function reactTo(id:string,reaction:Reaction|null) {
+    const requests=reactionRequests.current;
+    if (requests.has(id)) return;
+    const request=new AbortController();
+    requests.set(id,request);setReacting(new Set(requests.keys()));setReactionError(false);
+    try {
+      const emoji=await requestUserReaction(id,reaction,request.signal);
+      if (!request.signal.aborted) patchMessage(id,{user_reaction:emoji});
+    } catch {if (!request.signal.aborted) setReactionError(true);}
+    finally {
+      if (requests.get(id)===request) {requests.delete(id);setReacting(new Set(requests.keys()));}
+    }
+  }
+  useEffect(()=>{
+    if (!reactionPicker) return;
+    function dismiss(event:PointerEvent) {
+      if (event.target instanceof Element && !event.target.closest('.message-reaction-picker,.message-react-trigger')) setReactionPicker(null);
+    }
+    document.addEventListener('pointerdown',dismiss);
+    return ()=>document.removeEventListener('pointerdown',dismiss);
+  },[reactionPicker]);
+  function changeQuote(quote:DraftQuote|null) {
+    if (active.current) return;
+    // A Retry button must never silently resend a quote the user just changed or removed.
+    if (failedSubmission.current?.mode==='message') {failedSubmission.current=null;setChatError(undefined);setFileError(undefined);}
+    setReactionPicker(null);setDraftQuote(quote);
+    composer.current?.focus({preventScroll:true});
+  }
+  function jumpToQuote(id:string) {
+    const room=timeline.current;
+    const original=room?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+    if (!room||!original) return;
+    const scrollTop=room.scrollTop+original.getBoundingClientRect().top-room.getBoundingClientRect().top-Math.max(0,(room.clientHeight-original.offsetHeight)/2);
+    const reduced=draft.reducedMotion||matchMedia('(prefers-reduced-motion: reduce)').matches;
+    stick.current=false;
+    original.focus({preventScroll:true});
+    room.scrollTo({top:scrollTop,behavior:reduced?'instant':'smooth'});
+    clearTimeout(highlightTimer.current);
+    setHighlighted(id);
+    highlightTimer.current=setTimeout(()=>setHighlighted(null),1500);
+  }
   const addVoiceMessages=useCallback((incoming:Message[])=>{
     if (!call||call.epoch!==callEpoch.current) return;
     setHistoryPage(history=>({...history,messages:mergeMessages(history.messages,incoming)}));
@@ -147,7 +220,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     }).catch(failed);
     return () => request.abort();
   },[retry]);
-  useEffect(()=>()=>{active.current?.abort();olderRequest.current?.abort();},[]);
+  useEffect(()=>()=>{active.current?.abort();olderRequest.current?.abort();stopReactions();clearTimeout(highlightTimer.current);},[stopReactions]);
   const syncStickyTimeline=useCallback(()=>{
     const room=timeline.current;
     if (!room) return;
@@ -196,31 +269,33 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     } catch {if (current()) setOlderState('error');}
     finally {if (olderRequest.current===request) olderRequest.current=null;}
   }
-  const generate=useCallback(async(mode:Mode,content?:string,messageId=mode==='message'?crypto.randomUUID():undefined,attachments:File[]=[])=>{
+  const generate=useCallback(async(submission:ChatSubmission)=>{
     if (active.current) return;
+    const {mode}=submission;
+    const messageId=submission.messageId??(mode==='message'?crypto.randomUUID():undefined);
     const abort=new AbortController();active.current=abort;stick.current=true;
-    failedSubmission.current={mode,content,messageId,files:attachments};
+    failedSubmission.current={...submission,messageId};
     setFileError(undefined);setChatError(undefined);setReply('');setIncoming(undefined);setPhase('thinking');
     const startPacer=()=>replyPacer(abort.signal,text=>{setPhase('speaking');setReply(s=>s+text);});
     let pacer=startPacer();
     try {
-      const fields={mode,content,messageId:mode==='message'?messageId:undefined,retryMessageId:mode==='retry'?messageId:undefined,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Africa/Cairo',clientIsoTime:new Date().toISOString()};
-      const form=attachments.length?new FormData():null;
-      if(form){for(const [key,value] of Object.entries(fields))if(value!==undefined)form.set(key,value);for(const file of attachments)form.append('files',file);}
       function report(code:string) {
         const error=Object.hasOwn(fileErrors,code)?fileErrors[code as keyof typeof fileErrors]:undefined;
-        if(error)setFileError(error);else setChatError(errors[code]??'chatFailed');
+        if(error)setFileError(error);
+        else setChatError(submission.replyToMessageId&&(code==='invalid'||code==='quote_unavailable')?'quoteUnavailable':errors[code]??'chatFailed');
       }
-      const r=await fetch('/api/chat',{method:'POST',...(form?{body:form}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(fields)}),signal:abort.signal});
+      const r=await fetch('/api/chat',{method:'POST',...chatRequest({...submission,messageId}),signal:abort.signal});
       if (!r.ok || !r.body) {
         const data=await r.json().catch(()=>null);
+        if (abort.signal.aborted) return;
         if (data?.code==='not_empty' || data?.code==='nothing_to_retry') {failedSubmission.current=null;setRetry(n=>n+1);return;}
         report(data?.code);return;
       }
       for await (const raw of sseData(r.body)) {
         if (abort.signal.aborted) return;
         const e=JSON.parse(raw) as Event;
-        if (e.type==='user') {addMessage(e.data);if(mode==='message'){setEntry('');setFiles([]);}if(!isVaultPlaceholder(e.data.content))failedSubmission.current={mode:'retry',messageId:e.data.id};}
+        if (e.type==='user') {addMessage(e.data);if(mode==='message'){setEntry('');setFiles([]);setDraftQuote(null);}if(!isVaultPlaceholder(e.data.content))failedSubmission.current={mode:'retry',messageId:e.data.id};}
+        if (e.type==='reaction' && isReaction(e.data.companion_reaction)) patchMessage(e.data.id,{companion_reaction:e.data.companion_reaction});
         if (e.type==='mood' && isMood(e.data.mood)) setIncoming(e.data.mood);
         if (e.type==='reset') {pacer.cancel();pacer=startPacer();setReply('');setIncoming(undefined);setPhase('thinking');}
         if (e.type==='delta') pacer.push(e.data.text);
@@ -243,18 +318,18 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       if (active.current===abort) active.current=null;
       if (!abort.signal.aborted) {setReply('');setIncoming(undefined);setPhase('idle');}
     }
-  },[addMessage]);
+  },[addMessage,patchMessage]);
   useEffect(()=>{
     if (!call&&state==='ready' && messages.length===0 && !autoEncounter.current) {
       autoEncounter.current=true;
-      void generate('first_encounter');
+      void generate({mode:'first_encounter'});
     }
   },[generate,state,messages.length,call]);
   function retryReply() {
     const last=failedSubmission.current;
-    if (last) void generate(last.mode,last.content,last.messageId,last.files);
-    else if (!messages.length) void generate('first_encounter');
-    else if (messages.at(-1)?.role==='user') void generate('retry',undefined,messages.at(-1)?.id);
+    if (last) void generate(last);
+    else if (!messages.length) void generate({mode:'first_encounter'});
+    else if (messages.at(-1)?.role==='user') void generate({mode:'retry',messageId:messages.at(-1)?.id});
     else {setChatError(undefined);setRetry(n=>n+1);}
   }
   function reset() {
@@ -265,6 +340,8 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     knownHead.current=null;
     olderRequest.current?.abort();olderRequest.current=null;
     active.current?.abort();active.current=null;
+    stopReactions();setReactionPicker(null);setReacting(new Set());setReactionError(false);
+    clearTimeout(highlightTimer.current);setHighlighted(null);setDraftQuote(null);
     anchor.current=null;
     stick.current=true;
     failedSubmission.current=null;
@@ -272,7 +349,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     setHistoryPage(emptyTimeline);setOlderState('idle');setState('ready');
     setSessionReplies({});setEntry('');setFiles([]);setFileError(undefined);setChatError(undefined);setReply('');setIncoming(undefined);setCompact(false);
     autoEncounter.current=true;
-    void generate('first_encounter');
+    void generate({mode:'first_encounter'});
   }
   return <div className="frame" style={auraStyle(draft.aura)}><header className="header"><Brand label={copy.brand}/><div className="header-actions">
     <button className="icon" type="button" disabled={pending||!!call||state!=='ready'} aria-label={language==='ar'?'مكالمة':'Call'} title={language==='ar'?'مكالمة':'Call'} onClick={openCall}><Phone size={18} aria-hidden="true"/></button>
@@ -306,29 +383,44 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
         {days.map(({message:m,day}) => {
           const text=sessionReplies[m.id]?.sessionText??m.content;
           const summary=m.role==='assistant'&&m.mood_tag==='call_summary'?parseVoiceSummaryCard(m.content):null;
+          const open=reactionPicker===m.id,busy=reacting.has(m.id);
+          const quoted=m.reply_to_message_id?messageIndex.get(m.reply_to_message_id):undefined;
+          const snippet=quotePreviews.get(m.id);
           return <Fragment key={m.id}>{day && <div className="timeline-day"><time dateTime={day.date}>{day.label}</time></div>}
-            <article data-message-id={m.id} className={`message ${m.role}${summary?' voice-summary-card':''}`}><span><bdi>{m.role === 'user' ? copy.you : saved.name}</bdi> · <time dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time></span>
+            <div className={`message-thread${m.role==='user'?' from-user':''}`}>
+            <article data-message-id={m.id} data-quote-highlight={highlighted===m.id||undefined} tabIndex={-1} className={`message ${m.role}${summary?' voice-summary-card':''}`}>
+              <div className="message-meta"><span><bdi>{sender(m.role)}</bdi> · <time dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time></span>
+                <MessageActions id={m.id} language={language} open={open} onToggle={()=>setReactionPicker(open?null:m.id)} replyDisabled={pending} replyUnavailable={!snippet}
+                  onReply={()=>{if(snippet)changeQuote({id:m.id,role:m.role,preview:snippet});}}/>
+              </div>
               {m.mood_tag?.startsWith('voice_')&&<span className="voice-turn-tag"><Phone size={12} aria-hidden="true"/>{language==='ar'?'مكالمة':'Voice call'}</span>}
+              {(m.reply_to_message_id||m.reply_to_preview)&&<MessageQuote language={language} sender={quoted?sender(quoted.role):undefined} preview={m.reply_to_preview} jump={quoted?()=>jumpToQuote(quoted.id):undefined}/>}
               {summary?<><div className="voice-summary-meta"><span><Phone size={15} aria-hidden="true"/>{language==='ar'?'ملخص المكالمة':'Call summary'}</span><bdi>{formatCallDuration(summary.durationMs)}</bdi></div><h3 dir="auto">{summary.title}</h3><ul>{summary.bullets.map((point,i)=><li key={i} dir="auto">{point}</li>)}</ul></>:text&&(m.role==='assistant'&&!isVaultPlaceholder(m.content)?<MessageMarkdown text={text}/>:<p dir="auto">{text}</p>)}
               <MessageAttachments items={m.attachments} language={language}/>
               {m.role==='user'&&<PinAttachments messageId={m.id} items={m.attachments} language={language} memory={visualMemory}/>}
               <SourceList label={copy.googleSuggestions} links={sessionReplies[m.id]?.suggestions}/>
               <SourceList label={copy.webSources} links={sessionReplies[m.id]?.sources}/>
+              <MessageReactionBadges id={m.id} language={language} companionName={saved.name} user={m.user_reaction} companion={m.companion_reaction} busy={busy} onRemove={()=>void reactTo(m.id,null)}/>
             </article>
+            {open&&<MessageReactionPicker id={m.id} language={language} active={m.user_reaction} busy={busy} onClose={()=>setReactionPicker(null)} onChoose={emoji=>void reactTo(m.id,emoji)}/>}
+            </div>
           </Fragment>;
         })}
         {reply && <article className="message assistant live-reply" aria-live="off"><span><bdi>{saved.name}</bdi></span><LiveMessageMarkdown text={reply} afterLayout={syncStickyTimeline}/></article>}
       </div>
       <footer className="compose"><AttachmentPreviews items={files} language={language} pending={pending} remove={key=>{setFileError(undefined);setFiles(list=>list.filter(file=>file.key!==key));}}/>
-      <form onSubmit={e=>{e.preventDefault();if((entry.trim()||files.length)&&!pending&&state==='ready')void generate('message',entry,undefined,files.map(item=>item.file));}}>
+      {draftQuote&&<ReplyDraft language={language} sender={sender(draftQuote.role)} preview={draftQuote.preview} pending={pending} cancel={()=>changeQuote(null)}/>}
+      <form onSubmit={e=>{e.preventDefault();if(canSend)void generate({mode:'message',content:entry,files:files.map(item=>item.file),replyToMessageId:draftQuote?.id});}}>
         <input hidden ref={picker} type="file" accept={ATTACHMENT_ACCEPT} multiple onChange={e=>{stageFiles(Array.from(e.currentTarget.files??[]));e.currentTarget.value='';}}/>
         <button className="icon attachment-pick" type="button" aria-label={fileCopy.pick} title={fileCopy.pick} onClick={()=>picker.current?.click()} disabled={pending||state!=='ready'||files.length>=3}><Paperclip size={19}/></button>
-        <ComposerField label={copy.composer} direction={directory(language)} value={entry} onFocus={()=>{setComposing(true);setCompact(true);}} onBlur={()=>setComposing(false)} onChange={setEntry}
+        <ComposerField label={copy.composer} direction={directory(language)} value={entry} inputRef={composer} describedBy={quoteNeedsText?'quote-needs-text':undefined} onFocus={()=>{setComposing(true);setCompact(true);}} onBlur={()=>setComposing(false)} onChange={setEntry}
           onPaste={e=>{const incoming=Array.from(e.clipboardData.files);if(incoming.length){e.preventDefault();stageFiles(incoming);}}} readOnly={pending} disabled={state!=='ready'}/>
-        <button className="send" aria-label={copy.send} disabled={(!entry.trim()&&!files.length)||pending||state!=='ready'}><ArrowUp size={20}/></button>
+        <button className="send" aria-label={copy.send} disabled={!canSend}><ArrowUp size={20}/></button>
       </form>
+      {quoteNeedsText&&<p className="hint" id="quote-needs-text">{chatQuoteCopy[language].textRequired}</p>}
       {fileError&&<div className="chat-alert" role="status"><span>{fileCopy[fileError]}</span>{fileError==='vision'&&<button className="text-button" type="button" onClick={retryReply}>{copy.retry}</button>}</div>}
-      {chatError && <div className="chat-alert" role="status"><span>{copy[chatError]}</span>{chatError!=='vaultRetry' && <button type="button" className="text-button" onClick={retryReply}>{copy.retry}</button>}</div>}
+      {chatError && <div className="chat-alert" role="status"><span>{chatError==='quoteUnavailable'?chatQuoteCopy[language].failed:copy[chatError]}</span>{chatError!=='vaultRetry'&&chatError!=='quoteUnavailable'&&<button type="button" className="text-button" onClick={retryReply}>{copy.retry}</button>}</div>}
+      {reactionError&&<div className="chat-alert" role="status"><span>{messageActionCopy[language].failed}</span></div>}
       {!mirror&&messages.some(m=>m.attachments?.length)&&<VisualMemoryNotice memory={visualMemory} language={language}/>}
       </footer>
     </section>
@@ -337,6 +429,14 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   {mirror && <MemoryMirror companionName={saved.name} hasPin={hasPin} visualMemory={visualMemory} onClose={()=>setMirror(false)}/>}
   {call&&<VoiceCall language={language} name={saved.name} gender={saved.gender} avatar={saved.avatar} aura={saved.aura} reducedMotion={saved.reducedMotion} onClose={closeCall} onMessages={addVoiceMessages}/>}
   </div>;
+}
+
+function quotePreview(message:Message) {
+  const text=message.content.trim();
+  if (message.attachments?.length||message.mood_tag==='call_summary'||!text||isVaultPlaceholder(text)
+    ||Object.values(searchPlaceholders).includes(text)||vaultGate(text)) return '';
+  const clean=Array.from(text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'').replace(/[\s\x00-\x1f\x7f]+/g,' ').trim());
+  return clean.length>160?`${clean.slice(0,159).join('')}…`:clean.join('');
 }
 
 function formatCallDuration(ms:number) {

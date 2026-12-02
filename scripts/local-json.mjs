@@ -35,10 +35,17 @@ export async function restoreSnapshot(db,data) {
     upgraded=true;
     return {personality_tuner:{mood:45,honesty:65,replyLength:45},reduced_motion:false,...row};
   });
+  const messageDefaults={attachments:[],user_reaction:null,companion_reaction:null,reply_to_message_id:null,reply_to_preview:null};
+  const messages=data.tables['public.messages'].map(row=>{
+    if(Object.keys(messageDefaults).every(key=>Object.hasOwn(row,key))) return row;
+    upgraded=true;
+    return {...messageDefaults,...row};
+  });
   await db.transaction(async tx=>{
     for(const t of tables) {
       const stored=data.tables[t]??[];
-      const rows=t==='public.user_profiles'?profiles:t==='public.companion_settings'?companions:t==='public.messages'?stored.map(row=>Object.hasOwn(row,'attachments')?row:{...row,attachments:[]}):stored;
+      // Restoring all messages in one statement lets the self-FK resolve forward references.
+      const rows=t==='public.user_profiles'?profiles:t==='public.companion_settings'?companions:t==='public.messages'?messages:stored;
       if(rows.length) {
         const columns=t==='mared_private.visual_memories'?'id,user_id,message_id,attachment_id,kind,title,summary,created_at':null;
         await tx.query(`insert into ${t}${columns?`(${columns})`:''} select ${columns??'*'} from jsonb_populate_recordset(null::${t},$1::jsonb)`,[JSON.stringify(rows)]);

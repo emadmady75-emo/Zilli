@@ -6,6 +6,7 @@ import { VoiceCallSession } from '../src/lib/voice/client-call.ts';
 function browser(t) {
   let pendingFrame, fetchPaths = [], recorders = [], analyserCount = 0, time = 1_000, level = 0, context, element = new EventTarget(), speechCalls = [], requestedPermissions = 0;
   let playerReply = () => new Response(new Blob(['audio'],{type:'audio/mpeg'}), {headers:{'X-Zilli-TTS-Provider':'edge_tts'}});
+  let fillerReply = () => new Response(null,{status:204});
   const sessions = [];
   t.after(()=>sessions.forEach(session=>session.dispose()));
   const track = Object.assign(new EventTarget(), { enabled:true, stopped:false, stop() { this.stopped=true; } });
@@ -13,6 +14,7 @@ function browser(t) {
   t.mock.method(globalThis.performance,'now',()=>time);
   t.mock.method(globalThis,'fetch',async (path,options)=>{
     fetchPaths.push({path,options});
+    if (path.startsWith('/api/voice/filler?')) return fillerReply(new URLSearchParams(path.split('?')[1]), options);
     if (path==='/api/voice/transcribe') return Response.json({text:'Hello'});
     if (path==='/api/chat') {
       const fields=JSON.parse(options.body);
@@ -50,9 +52,9 @@ function browser(t) {
     Object.defineProperty(globalThis,name,{value,configurable:true});
     t.after(()=>old ? Object.defineProperty(globalThis,name,old) : delete globalThis[name]);
   }
-  Object.assign(element,{src:'',playCalls:[],paused:true,play(){this.playCalls.push(this.src);this.paused=false;return Promise.resolve();},pause(){this.paused=true;},load(){},setAttribute(){},hasAttribute(){return !!this.src;},removeAttribute(){this.src='';}});
+  Object.assign(element,{src:'',volume:1,playCalls:[],pausedSources:[],paused:true,play(){this.playCalls.push(this.src);this.paused=false;return Promise.resolve();},pause(){this.pausedSources.push(this.src);this.paused=true;},load(){},setAttribute(){},hasAttribute(){return !!this.src;},removeAttribute(){this.src='';}});
   function frame(ms,value){time=ms;level=value;const run=pendingFrame;pendingFrame=undefined;run?.(ms);}
-  return {element,track,stream,recorders,devices,frame,fetchPaths,speechCalls,setPlayback(fn){playerReply=fn;},createSession(options){const session=new VoiceCallSession(options);sessions.push(session);return session;},get context(){return context;},get analyserCount(){return analyserCount;},get requestedPermissions(){return requestedPermissions;}};
+  return {element,track,stream,recorders,devices,frame,fetchPaths,speechCalls,setPlayback(fn){playerReply=fn;},setFiller(fn){fillerReply=fn;},createSession(options){const session=new VoiceCallSession(options);sessions.push(session);return session;},get context(){return context;},get analyserCount(){return analyserCount;},get requestedPermissions(){return requestedPermissions;}};
 }
 const waitFor = async predicate => {
   for (let i=0;i<100;i++) {if (predicate()) return; await new Promise(resolve=>setImmediate(resolve));}
@@ -106,7 +108,7 @@ const options = (fixture, hooks={})=>({audio:fixture.element,language:'en',gende
   session.dispose();
   assert.equal(fixture.track.stopped,true);
   assert.equal(fixture.context.state,'closed');
-  assert.deepEqual(fixture.fetchPaths,[]);
+  assert.ok(fixture.fetchPaths.every(({path})=>path.startsWith('/api/voice/filler?')));
 });
 
  test('closing before permission resolves stops the late-arriving stream without summary', async t=>{
@@ -119,7 +121,7 @@ const options = (fixture, hooks={})=>({audio:fixture.element,language:'en',gende
   share(fixture.stream);
   await start;
   assert.equal(fixture.track.stopped,true);
-  assert.deepEqual(fixture.fetchPaths,[]);
+  assert.ok(fixture.fetchPaths.every(({path})=>path.startsWith('/api/voice/filler?')));
 });
 
  test('explicit hang-up closes media and returns a saved card only after two completed exchanges', async t=>{
@@ -267,4 +269,156 @@ test('a denied server retry cannot claim its provider when browser speech starts
   assert.equal(states.at(-1).provider,'browser_fallback');
   assert.equal(resolveObjectURL(url),undefined);
   assert.ok(states.every(state=>state.provider!=='edge_tts'));
+});
+
+const edgeVoiceHeaders = {'X-Zilli-TTS-Provider':'edge_tts','X-Zilli-TTS-Voice':'en-US-AriaNeural'};
+const fillerFixture = query => query.has('check') ? new Response(null,{status:204,headers:edgeVoiceHeaders})
+  : new Response(`filler ${query.get('idx')}`,{headers:{...edgeVoiceHeaders,'Content-Type':'audio/mpeg'}});
+const edgeReply = () => new Response('real reply',{headers:{...edgeVoiceHeaders,'Content-Type':'audio/mpeg'}});
+function manualTurn(fixture, session, at=2100) {
+  session.setMode('manual');
+  fixture.frame(at,0);
+  session.manualTalk();
+  fixture.frame(at+400,0);
+  session.manualTalk();
+}
+function defer() {
+  let resolve;
+  const pending = new Promise(value=>{resolve=value;});
+  return {pending,resolve};
+}
+async function warmFiller(t, fixture, session) {
+  fixture.setFiller(fillerFixture);
+  const urls = t.mock.method(URL,'createObjectURL');
+  await session.start();
+  await waitFor(()=>urls.mock.callCount()===3);
+  assert.equal(fixture.element.playCalls.length,1,'prewarm must not play a clip');
+  const warmRequests=fixture.fetchPaths.filter(({path})=>path.startsWith('/api/voice/filler?'));
+  assert.deepEqual(warmRequests.map(({path})=>path),[...['check=primary','idx=0','idx=1','idx=2'].map(mode=>`/api/voice/filler?lang=en&gender=female&${mode}`)]);
+  assert.equal(warmRequests[0].options.cache,'no-store');
+  return urls.mock.calls.map(({result})=>result);
+}
+
+test('filler plays only after 1100ms, keeps thinking, pauses before the real audio, and rotates indices', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  t.mock.method(Math,'random',()=>0);
+  const fixture=browser(t), states=[];
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+  const clipUrls=await warmFiller(t,fixture,session);
+  for (const index of [0,1]) {
+    const reply=defer();
+    fixture.setPlayback(()=>reply.pending);
+    manualTurn(fixture,session,2100+index*2000);
+    await waitFor(()=>fixture.fetchPaths.filter(({path})=>path==='/api/voice/speak').length===index+1);
+    const before=fixture.element.playCalls.length;
+    t.mock.timers.tick(1099);
+    assert.equal(fixture.element.playCalls.length,before);
+    t.mock.timers.tick(1);
+    const filler=fixture.element.src;
+    assert.equal(await resolveObjectURL(filler)?.text(),`filler ${index}`);
+    assert.equal(fixture.element.playCalls.length,before+1);
+    assert.equal(fixture.element.volume,.85);
+    assert.equal(states.at(-1).phase,'thinking');
+    assert.equal(states.at(-1).fillerPlaying,true);
+    assert.equal(states.at(-1).provider,undefined);
+    reply.resolve(edgeReply());
+    await waitFor(()=>fixture.element.playCalls.length===before+2);
+    assert.ok(fixture.element.pausedSources.includes(filler),'stop filler before handing the audio element to the reply');
+    assert.equal(await resolveObjectURL(fixture.element.src)?.text(),'real reply');
+    assert.equal(fixture.element.volume,1);
+    assert.equal(states.at(-1).fillerPlaying,false);
+    fixture.element.dispatchEvent(new Event('playing'));
+    assert.equal(states.at(-1).provider,'edge_tts');
+    fixture.element.dispatchEvent(new Event('ended'));
+    await waitFor(()=>states.at(-1).phase==='listening');
+  }
+  await session.hangUp();
+  assert.ok(clipUrls.every(url=>resolveObjectURL(url)===undefined));
+});
+
+test('filler stops before browser speech and stays off on the next turn', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const fixture=browser(t), states=[];
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+  await warmFiller(t,fixture,session);
+  const reply=defer();
+  fixture.setPlayback(()=>reply.pending);
+  manualTurn(fixture,session);
+  await waitFor(()=>fixture.fetchPaths.some(({path})=>path==='/api/voice/speak'));
+  t.mock.timers.tick(1100);
+  assert.equal(states.at(-1).fillerPlaying,true);
+  const speak=window.speechSynthesis.speak;
+  window.speechSynthesis.speak=utterance=>{
+    assert.equal(fixture.element.paused,true);
+    assert.equal(fixture.element.src,'');
+    assert.equal(states.at(-1).fillerPlaying,false);
+    speak(utterance);
+  };
+  reply.resolve(Response.json({fallback:'browser_speech'},{headers:{'X-Zilli-TTS-Provider':'browser_fallback'}}));
+  await waitFor(()=>fixture.speechCalls.length===1);
+  fixture.speechCalls[0].onstart();
+  fixture.speechCalls[0].onend();
+  await waitFor(()=>states.at(-1).phase==='listening');
+  fixture.setPlayback(()=>new Promise(()=>{}));
+  manualTurn(fixture,session,4100);
+  await waitFor(()=>fixture.fetchPaths.filter(({path})=>path==='/api/voice/speak').length===2);
+  t.mock.timers.tick(1100);
+  assert.equal(fixture.element.playCalls.length,2);
+});
+
+test('interrupt and active hang-up stop filler, detach the source, and ignore delayed replies', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for (const action of ['interrupt','hangUp']) {
+    await t.test(action, async sub=>{
+      const fixture=browser(sub), states=[];
+      const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+      const urls=await warmFiller(sub,fixture,session);
+      const reply=defer();
+      fixture.setPlayback(()=>reply.pending);
+      manualTurn(fixture,session);
+      await waitFor(()=>fixture.fetchPaths.some(({path})=>path==='/api/voice/speak'));
+      t.mock.timers.tick(1100);
+      assert.equal(states.at(-1).fillerPlaying,true);
+      await session[action]();
+      assert.equal(fixture.element.paused,true);
+      assert.equal(fixture.element.src,'');
+      assert.equal(fixture.fetchPaths.find(({path})=>path==='/api/voice/speak').options.signal.aborted,true);
+      if (action==='interrupt') {
+        assert.equal(states.at(-1).phase,'listening');
+        assert.equal(states.at(-1).fillerPlaying,false);
+      } else assert.ok(urls.every(url=>resolveObjectURL(url)===undefined));
+      reply.resolve(edgeReply());
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(fixture.element.playCalls.length,2);
+    });
+  }
+});
+
+test('a fast reply never plays filler, even when all clips are prewarmed', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const fixture=browser(t);
+  const session=fixture.createSession(options(fixture));
+  await warmFiller(t,fixture,session);
+  fixture.setPlayback(edgeReply);
+  manualTurn(fixture,session);
+  await waitFor(()=>fixture.element.playCalls.length===2);
+  t.mock.timers.tick(1100);
+  assert.equal(fixture.element.playCalls.length,2);
+  assert.equal(await resolveObjectURL(fixture.element.src)?.text(),'real reply');
+});
+
+test('a non-Edge primary silently skips clip requests and has no effect on reply playback', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const fixture=browser(t);
+  const session=fixture.createSession(options(fixture));
+  await session.start();
+  const pending=defer();
+  fixture.setPlayback(()=>pending.pending);
+  manualTurn(fixture,session);
+  await waitFor(()=>fixture.fetchPaths.some(({path})=>path==='/api/voice/speak'));
+  t.mock.timers.tick(1100);
+  assert.equal(fixture.element.playCalls.length,1);
+  assert.equal(fixture.fetchPaths.filter(({path})=>path.startsWith('/api/voice/filler?')).length,1);
+  pending.resolve(edgeReply());
+  await waitFor(()=>fixture.element.playCalls.length===2);
 });

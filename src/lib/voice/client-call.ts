@@ -1,5 +1,5 @@
 import { createVad, MAX_AUDIO_BYTES, MAX_RECORDING_MS, recorderMime, rms } from './client.ts';
-import { isPrivateSpeech, requestCallSummary, requestTranscription, requestVoiceAudio, requestVoiceReply, spokenText, VoiceClientError, type VoiceIssue, type VoiceProvider } from './client-api.ts';
+import { isPrivateSpeech, requestCallSummary, requestTranscription, requestVoiceAudio, requestVoiceFillers, requestVoiceReply, spokenText, VoiceClientError, type VoiceIssue, type VoiceProvider } from './client-api.ts';
 import type { Source } from '../ai/live-search.ts';
 import type { Message } from '../supabase/types.ts';
 
@@ -9,6 +9,7 @@ export type CallState = {
   mode: CallMode;
   muted: boolean;
   recording: boolean;
+  fillerPlaying?: boolean;
   needsPlaybackTap?: boolean;
   provider?: VoiceProvider;
   startedAt: number | null;
@@ -36,6 +37,8 @@ const SILENT_WAV = 'data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAI
 const MIC_COOLDOWN_MS = 225;
 const MIN_MANUAL_MS = 220;
 const PLAYBACK_LIMIT_MS = 120_000;
+const FILLER_DELAY_MS = 1_100;
+const FILLER_LIMIT_MS = 2_500;
 
 export class VoiceCallSession {
   private readonly options: Options;
@@ -59,6 +62,13 @@ export class VoiceCallSession {
   private objectUrl?: string;
   private browserSpeaking = false;
   private playbackGesture?: () => void;
+  private readonly fillerWarmup = new AbortController();
+  private readonly fillerUrls = new Map<number, string>();
+  private fillerVoice?: string;
+  private lastReplyVoice?: string | null; // undefined until a reply identifies its voice
+  private lastFiller?: number;
+  private fillerTimer?: ReturnType<typeof setTimeout>;
+  private finishFiller?: () => void;
 
   constructor(options: Options) { this.options = options; }
 
@@ -84,6 +94,7 @@ export class VoiceCallSession {
       audio.setAttribute('playsinline', '');
       audio.src = SILENT_WAV;
       void audio.play().catch(() => {});
+      void this.prewarmFillers();
       const input = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
       if (this.closed) { input.getTracks().forEach(track => track.stop()); return; }
       this.stream = input;
@@ -212,7 +223,7 @@ export class VoiceCallSession {
     clip.stopping = true;
     clip.send = send && !this.closed;
     clearTimeout(clip.timer);
-    if (clip.send) this.update({ phase: 'thinking', recording: false });
+    if (clip.send) this.update({ phase: 'thinking', recording: false, provider: undefined });
     else this.update({ recording: false });
     if (clip.recorder.state !== 'inactive') {
       // If a browser never signals completion, recover instead of leaving the call stuck.
@@ -244,12 +255,62 @@ export class VoiceCallSession {
     void this.exchange(audio);
   }
 
+  private async prewarmFillers() {
+    const {language, gender} = this.options;
+    try {
+      const warm = await requestVoiceFillers(language, gender, this.fillerWarmup.signal);
+      if (this.closed || !warm) return;
+      this.fillerVoice = warm.voice;
+      warm.clips.forEach((clip, index) => { if (clip) this.fillerUrls.set(index, URL.createObjectURL(clip)); });
+    } catch { /* Optional audio must not interfere with starting a call. */ }
+  }
+
+  private playFiller(signal: AbortSignal) {
+    if (this.closed || signal.aborted || this.state.phase !== 'thinking' ||
+        (this.lastReplyVoice !== undefined && this.lastReplyVoice !== this.fillerVoice)) return;
+    const choices = [...this.fillerUrls].filter(([index]) => index !== this.lastFiller);
+    if (!choices.length) return;
+    const [index, url] = choices[Math.floor(Math.random() * choices.length)];
+    const {audio} = this.options;
+    const originalVolume = audio.volume;
+    const finish = () => {
+      if (this.finishFiller !== finish) return;
+      this.finishFiller = undefined;
+      clearTimeout(limit);
+      audio.removeEventListener('ended', finish);
+      audio.removeEventListener('error', finish);
+      // Always detach the filler before starting another voice, and keep its prewarmed URL for later turns.
+      this.clearPlayer();
+      audio.volume = originalVolume;
+      this.update({fillerPlaying:false});
+    };
+    const limit = setTimeout(finish, FILLER_LIMIT_MS);
+    this.finishFiller = finish;
+    try {
+      audio.addEventListener('ended', finish);
+      audio.addEventListener('error', finish);
+      audio.volume = .85;
+      audio.src = url;
+      const started = audio.play();
+      this.lastFiller = index;
+      this.update({fillerPlaying:true});
+      void started.catch(finish); // Ignore autoplay denial; a filler never requests a new gesture.
+    } catch { finish(); }
+  }
+
+  private stopFiller() {
+    clearTimeout(this.fillerTimer);
+    this.fillerTimer = undefined;
+    this.finishFiller?.();
+  }
+
   private async exchange(audio: Blob) {
     const turn = new AbortController();
     this.turn = turn;
     const { signal } = turn;
     const { language, gender, onCaption, onMessage } = this.options;
     let stage: VoiceIssue = 'transcribe';
+    this.fillerTimer = setTimeout(() => this.playFiller(signal), FILLER_DELAY_MS);
     try {
       const content = await requestTranscription(audio, language, signal);
       signal.throwIfAborted();
@@ -262,17 +323,25 @@ export class VoiceCallSession {
       this.completed++;
       onCaption({ role: 'assistant', text, sources });
       stage = 'playback';
-      this.update({ phase: 'speaking', provider: undefined });
       const readable = spokenText(text);
       if (!readable) return;
-      const playback = await requestVoiceAudio(readable, language, gender, signal).catch(error => {
+      let replyVoice: string | null = null;
+      const playback = await requestVoiceAudio(readable, language, gender, signal, undefined, (provider, voice) => {
+        replyVoice = provider === 'edge_tts' ? voice : null;
+        if (!replyVoice || (this.fillerVoice && replyVoice !== this.fillerVoice)) {
+          this.lastReplyVoice = null;
+          this.stopFiller();
+        }
+      }).catch(error => {
         signal.throwIfAborted();
         if (error instanceof VoiceClientError) throw error;
         return null;
       });
       signal.throwIfAborted();
+      this.stopFiller();
+      this.update({phase:'speaking'});
       if (playback) {
-        try { await this.play(playback.blob, playback.provider, signal); return; }
+        try { await this.play(playback.blob, playback.provider, signal, replyVoice); return; }
         catch {
           signal.throwIfAborted();
           this.clearPlayer();
@@ -285,19 +354,23 @@ export class VoiceCallSession {
     } finally {
       if (this.turn === turn) {
         this.turn = undefined;
+        this.stopFiller();
         this.clearPlayer();
         this.listen({}, stage === 'playback' ? MIC_COOLDOWN_MS : 0);
       }
     }
   }
 
-  private play(blob: Blob, provider: VoiceProvider | undefined, signal: AbortSignal): Promise<void> {
+  private play(blob: Blob, provider: VoiceProvider | undefined, signal: AbortSignal, voice: string | null): Promise<void> {
     const { audio } = this.options;
     this.objectUrl = URL.createObjectURL(blob);
     audio.src = this.objectUrl;
     return waitForPlayback(signal, finish => {
       let active = true;
-      const playing = () => this.update({ provider });
+      const playing = () => {
+        this.lastReplyVoice = voice;
+        this.update({ provider });
+      };
       const ended = () => finish();
       const failed = () => finish(new VoiceClientError('playback'));
       audio.addEventListener('playing', playing, { once: true });
@@ -326,6 +399,7 @@ export class VoiceCallSession {
   }
 
   private synthesize(text: string, signal: AbortSignal): Promise<void> {
+    this.lastReplyVoice = null;
     const synth = window.speechSynthesis;
     if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return Promise.reject(new VoiceClientError('playback'));
     const utterance = new SpeechSynthesisUtterance(text);
@@ -363,9 +437,10 @@ export class VoiceCallSession {
   }
 
   interrupt() {
-    if (this.closed || this.state.phase !== 'speaking') return;
+    if (this.closed || (this.state.phase !== 'speaking' && !this.state.fillerPlaying)) return;
     this.turn?.abort();
     this.turn = undefined;
+    this.stopFiller();
     this.clearPlayer();
     this.listen({ issue: undefined }, MIC_COOLDOWN_MS);
     if (this.state.mode === 'manual' && !this.state.muted) this.manualTalk();
@@ -382,8 +457,12 @@ export class VoiceCallSession {
   dispose() {
     if (this.closed) return;
     this.closed = true;
+    this.fillerWarmup.abort();
     this.turn?.abort();
     this.turn = undefined;
+    this.stopFiller();
+    for (const url of this.fillerUrls.values()) URL.revokeObjectURL(url);
+    this.fillerUrls.clear();
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     if (this.clip) {
       const clip = this.clip;

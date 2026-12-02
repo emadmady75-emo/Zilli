@@ -93,7 +93,7 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
   const [captions, setCaptions] = useState(false);
   const [caption, setCaption] = useState<CallCaption | null>(null);
   const active = state.startedAt !== null;
-  const speaking = state.phase === 'speaking';
+  const canInterrupt = state.phase === 'speaking' || state.fillerPlaying;
   const canTalk = active && state.phase === 'listening' && state.mode === 'manual' && !state.muted;
 
   useLayoutEffect(() => { callbacks.current = { onClose, onMessages }; }, [onClose, onMessages]);
@@ -182,7 +182,7 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
           <span className={styles.glow} aria-hidden="true" />
           <span className={styles.outerRing} aria-hidden="true" />
           <span className={styles.innerRing} aria-hidden="true" />
-          {speaking
+          {canInterrupt
             ? <button type="button" className={styles.portrait} onClick={() => session.current?.interrupt()} aria-label={interruptLabel}><AvatarArt preset={avatar} /></button>
             : <div className={styles.portrait} aria-hidden="true"><AvatarArt preset={avatar} /></div>}
         </div>
@@ -217,7 +217,7 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
           </div>}
           <div className={styles.action}>
             {state.needsPlaybackTap ? <button type="button" className={styles.primary} onClick={() => session.current?.allowPlayback()}><Play size={18} aria-hidden="true" />{copy.play}</button>
-              : speaking ? <button type="button" className={styles.primary} onClick={() => session.current?.interrupt()}><Hand size={18} aria-hidden="true" />{interruptLabel}</button>
+              : canInterrupt ? <button type="button" className={styles.primary} onClick={() => session.current?.interrupt()}><Hand size={18} aria-hidden="true" />{interruptLabel}</button>
               : canTalk ? <button type="button" data-recording={state.recording} className={styles.primary} onClick={() => session.current?.manualTalk()}>
                 {state.recording ? <Square size={16} aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}{state.recording ? copy.send : copy.talk}
               </button> : state.phase === 'listening' && !state.muted ? <small>{copy.automaticHint}</small> : null}

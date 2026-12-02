@@ -1,9 +1,14 @@
+import {isReaction,type Reaction} from '../timeline/reactions.ts';
+
 export const moods = ['anchor','copilot','nudge','playful'] as const;
 export type Mood = (typeof moods)[number];
 export const isMood = (v: unknown): v is Mood => moods.some(m=>m===v);
 const marker='[[MOOD:';
-export async function* moodStream(source: AsyncIterable<string>): AsyncGenerator<{type:'mood';mood:Mood}|{type:'delta';text:string}> {
-  let buffer='', first=true, trimLeading=true;
+const reactMarker='[[REACT:';
+const markers=[marker,reactMarker];
+export type ReactionEvent={type:'reaction';reaction:Reaction};
+export async function* moodStream(source: AsyncIterable<string>): AsyncGenerator<{type:'mood';mood:Mood}|{type:'delta';text:string}|ReactionEvent> {
+  let buffer='', first=true, trimLeading=true, sawReaction=false;
   for await (const chunk of source) {
     buffer+=chunk;
     if (first) {
@@ -18,21 +23,27 @@ export async function* moodStream(source: AsyncIterable<string>): AsyncGenerator
       } else yield {type:'mood',mood:'copilot'};
       first=false;
     }
-    if (trimLeading) { buffer=buffer.trimStart(); if (!buffer) continue; trimLeading=false; }
     while (buffer) {
-      const start=buffer.indexOf(marker);
-      if (start>=0) {
-        if (start) { yield {type:'delta',text:buffer.slice(0,start)}; buffer=buffer.slice(start); }
-        const end=buffer.indexOf(']]',marker.length);
-        if (end<0) {if (buffer.length>128) throw new Error('Invalid mood marker');break;}
+      if (trimLeading) buffer=buffer.trimStart();
+      const start=Math.min(...markers.map(token=>{const index=buffer.indexOf(token);return index<0?Infinity:index;}));
+      if (start!==Infinity) {
+        if (start) { yield {type:'delta',text:buffer.slice(0,start)}; buffer=buffer.slice(start);trimLeading=false; }
+        const token=buffer.startsWith(reactMarker)?reactMarker:marker;
+        const end=buffer.indexOf(']]',token.length);
+        if (end<0) {if (buffer.length>128) throw new Error('Invalid control marker');break;}
+        if (token===reactMarker && trimLeading && !sawReaction) {
+          const reaction=buffer.slice(token.length,end);
+          sawReaction=true;
+          if (isReaction(reaction)) yield {type:'reaction',reaction};
+        }
         buffer=buffer.slice(end+2);
         continue;
       }
-      let keep=Math.min(marker.length-1,buffer.length);
-      while (keep && !buffer.endsWith(marker.slice(0,keep))) keep--;
+      let keep=Math.min(reactMarker.length-1,buffer.length);
+      while (keep && !markers.some(token=>buffer.endsWith(token.slice(0,keep)))) keep--;
       const text=buffer.slice(0,buffer.length-keep);
       buffer=buffer.slice(buffer.length-keep);
-      if (text) yield {type:'delta',text};
+      if (text) {trimLeading=false;yield {type:'delta',text};}
       break;
     }
   }

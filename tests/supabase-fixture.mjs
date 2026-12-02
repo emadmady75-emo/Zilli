@@ -13,7 +13,7 @@ const allowedRpc = new Set(['complete_onboarding','has_privacy_pin','save_compan
 const readOnlyRpc = new Set(['has_privacy_pin','get_passkey','vault_recall','get_memory_mirror','pulse_status']);
 for (const name of ['get_memory_mirror','update_memory_mirror','get_memory_vault_titles','pulse_status','pulse_subscribe','pulse_unsubscribe','pulse_test']) allowedRpc.add(name);
 for (const name of ['soul_export','soul_import','list_messages','get_message_upload','prepare_visual_memory','list_visual_memories','delete_visual_memory','browse_visual_memories']) allowedRpc.add(name);
-for (const name of ['begin_voice_chat','finish_voice_chat','prepare_voice_summary']) allowedRpc.add(name);
+for (const name of ['begin_voice_chat','finish_voice_chat','prepare_voice_summary','begin_chat_reply','finish_chat_reaction','toggle_message_reaction']) allowedRpc.add(name);
 for (const name of ['list_messages','get_message_upload','list_visual_memories','browse_visual_memories']) readOnlyRpc.add(name);
 const serviceFns={
   '/rest/v1/rpc/commit_visual_memory':['commit_visual_memory',['p_user_id','p_revision','p_message_id','p_attachment_id','p_title','p_summary']],
@@ -72,7 +72,7 @@ export async function fixture({ dataDir, jsonPath } = {}) {
     if(!attachmentChat) await db.exec(await readFile(new URL('../supabase/migrations/011_attachments.sql',import.meta.url),'utf8'));
     const {rows:[{ready:attachmentProjection}]}=await db.query("select position('m.attachments' in pg_get_functiondef('public.list_messages(timestamptz,uuid,integer)'::regprocedure))>0 ready");
     if(!attachmentProjection) await db.exec(await readFile(new URL('../supabase/migrations/012_attachment_projections.sql',import.meta.url),'utf8'));
-    for(const [signature,file] of [['save_companion(text,text,text,text,text,text,jsonb,boolean)','013_personality_tuner.sql'],['list_visual_memories()','014_visual_memories.sql'],['prepare_voice_summary(uuid)','015_voice_calls.sql']]) {
+    for(const [signature,file] of [['save_companion(text,text,text,text,text,text,jsonb,boolean)','013_personality_tuner.sql'],['list_visual_memories()','014_visual_memories.sql'],['prepare_voice_summary(uuid)','015_voice_calls.sql'],['toggle_message_reaction(uuid,text)','016_reactions_and_reply.sql']]) {
       const {rows:[{ready}]}=await db.query('select to_regprocedure($1) is not null ready',[`public.${signature}`]);
       if(!ready) await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'));
     }
@@ -147,7 +147,9 @@ export async function fixture({ dataDir, jsonPath } = {}) {
       const single=(req.headers.accept ?? '').includes('application/vnd.pgrst.object');
       if (method==='GET' && ['user_profiles','companion_settings','messages'].includes(table) && selection.test(select)) {
         const limit=u.searchParams.get('limit')==='20'?20:100;
-        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`);
+        const idFilter=table==='messages'?u.searchParams.get('id'):null;
+        if (idFilter!==null && !/^eq\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(idFilter)) return result({message:'Unsupported message id filter'},400);
+        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${idFilter?' and id=$1::uuid':''}${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`,idFilter?[idFilter.slice(3)]:[]);
         if (single && rows.length!==1) return result({message:'No row',details:'The result contains 0 rows',code:'PGRST116'},406);
         return result(single ? rows[0] : rows);
       }

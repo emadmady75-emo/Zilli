@@ -1,4 +1,4 @@
-import type { ClipboardEventHandler, KeyboardEvent } from 'react';
+import type { ClipboardEventHandler, KeyboardEvent, Ref } from 'react';
 import styles from './composer-field.module.css';
 
 type Props = {
@@ -7,6 +7,8 @@ type Props = {
   direction: 'ltr' | 'rtl';
   disabled: boolean;
   readOnly: boolean;
+  inputRef?: Ref<HTMLTextAreaElement>;
+  describedBy?: string;
   onChange: (value: string) => void;
   onFocus: () => void;
   onBlur: () => void;
@@ -21,10 +23,10 @@ function handleEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
   if (!event.repeat && !event.currentTarget.readOnly) event.currentTarget.form?.requestSubmit();
 }
 
-export function ComposerField({ value, label, direction, disabled, readOnly, onChange, onFocus, onBlur, onPaste }: Props) {
+export function ComposerField({ value, label, direction, disabled, readOnly, inputRef, describedBy, onChange, onFocus, onBlur, onPaste }: Props) {
   return <div className={styles.field} data-value={value}>
     <label className="sr-only" htmlFor="message">{label}</label>
-    <textarea id="message" dir={value ? 'auto' : direction} rows={1} maxLength={4000}
+    <textarea id="message" ref={inputRef} aria-describedby={describedBy} dir={value ? 'auto' : direction} rows={1} maxLength={4000}
       value={value} placeholder={label} readOnly={readOnly} disabled={disabled} enterKeyHint="enter"
       onChange={event => onChange(event.currentTarget.value)} onKeyDown={handleEnter} onFocus={onFocus} onBlur={onBlur} onPaste={onPaste}/>
   </div>;

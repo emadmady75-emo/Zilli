@@ -71,14 +71,24 @@ const temp = mkdtempSync(join(scratch, 'mared-voice-client-'));
 const seed = join(temp, 'fake-mic.wav');
 writeFileSync(seed, wave(9, 1));
 const requests = [];
+let fillerMode = false;
+const edgeHeaders = {'X-Zilli-TTS-Provider':'edge_tts', 'X-Zilli-TTS-Voice':'en-US-AriaNeural'};
 const server = createServer(async (req, res) => {
   if (req.url === '/script') { res.writeHead(200, { 'Content-Type':'text/javascript; charset=utf-8' }); return res.end(js); }
   if (req.url === '/style') { res.writeHead(200, { 'Content-Type':'text/css' }); return res.end(css); }
-  if (req.url === '/' || req.url === '/?ar') {
+  if (req.url === '/' || req.url === '/?ar' || req.url === '/?fillers') {
     res.writeHead(200, { 'Content-Type':'text/html; charset=utf-8' });
     return res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style"><main id="root"></main><script src="/script"></script>');
   }
   if (!req.url.startsWith('/api/')) { res.writeHead(204); return res.end(); }
+  if (req.url.startsWith('/api/voice/filler?')) {
+    if (!fillerMode) { res.writeHead(204); return res.end(); }
+    requests.push({url:req.url});
+    const query = new URL(req.url,'http://fixture.test').searchParams;
+    if (query.get('check') === 'primary') { res.writeHead(204,edgeHeaders); return res.end(); }
+    res.writeHead(200, {...edgeHeaders,'Content-Type':'audio/mpeg'});
+    return res.end(mp3);
+  }
   const parts = [];
   for await (const chunk of req) parts.push(chunk);
   const raw = Buffer.concat(parts).toString();
@@ -93,6 +103,11 @@ const server = createServer(async (req, res) => {
     })));
   }
   if (req.url === '/api/voice/speak') {
+    if (fillerMode) {
+      await new Promise(resolve=>setTimeout(resolve,1650));
+      res.writeHead(200, {...edgeHeaders,'Content-Type':'audio/mpeg'});
+      return res.end(mp3);
+    }
     const turn = requests.filter(item => item.url === req.url).length;
     if (turn === 2) {
       res.writeHead(200, { 'Content-Type':'audio/mpeg', 'X-Zilli-TTS-Provider':'edge_tts' });
@@ -217,8 +232,30 @@ try {
   await dialog.waitFor({state:'hidden'});
   assert.equal(await page.evaluate(() => window.streams[0].getAudioTracks()[0].readyState),'ended');
   assert.equal(requests.filter(item=>item.url.endsWith('/summary')).length,1);
+
+  fillerMode = true;
+  await page.goto(`${origin}/?fillers`);
+  await page.getByRole('button',{name:'Open test call'}).click();
+  await page.getByRole('button',{name:'Start call'}).click();
+  await page.waitForFunction(() => {
+    const audio = document.querySelector('audio');
+    return window.audioUrls.length === 3 && audio?.volume === .85 && !audio.paused && audio.currentTime > .03;
+  });
+  assert.equal(await dialog.getAttribute('data-phase'),'thinking');
+  assert.deepEqual(requests.filter(item=>item.url.startsWith('/api/voice/filler?')).map(item=>item.url).sort(),
+    ['check=primary','idx=0','idx=1','idx=2'].map(part=>`/api/voice/filler?lang=en&gender=female&${part}`));
+  await page.waitForFunction(() => {
+    const audio = document.querySelector('audio');
+    return window.audioUrls.length === 4 && audio?.currentSrc === window.audioUrls[3].url &&
+      audio.volume === 1 && !audio.paused && audio.currentTime > .03;
+  });
+  assert.equal(await dialog.getAttribute('data-phase'),'speaking');
+  await page.getByRole('button',{name:'End call'}).last().click();
+  await dialog.waitFor({state:'hidden'});
+  const cleaned = await page.evaluate(() => window.audioUrls.every(({url})=>window.revokedUrls.includes(url)));
+  assert.equal(cleaned,true);
   assert.deepEqual(errors,[]);
-  console.log('PASS: Chromium fake-device capture, WebM upload, VAD, WAV/MP3 playback, captions-only provider and stubbed browser speech fallback, URL revocation on interrupt/end/error, summary, RTL, reduced motion, and lock teardown.');
+  console.log('PASS: Chromium fake-device capture, VAD, WAV/MP3 playback, captions provider/fallback, summary, RTL, and filler prewarm, thinking playback, handoff and teardown.');
 } catch (error) {
   console.error(await page?.evaluate(() => ({ UI:document.body.innerText, mediaError:window.mediaError, streams:window.streams?.length })), errors);
   throw error;
