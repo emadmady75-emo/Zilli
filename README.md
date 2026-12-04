@@ -1,6 +1,8 @@
-# ظلّي | Zilli · Sprint 8.5
+# Zilli · Sprint 8.6
 
 Arabic-first companion PWA with streaming chat, a user-editable Memory Mirror, and opt-in Pulse. Chat data is never cached by the service worker.
+
+See the [bilingual feature changelog](docs/FEATURES_CHANGELOG.md) for product history and verification status.
 
 ## Try locally without a Supabase account
 

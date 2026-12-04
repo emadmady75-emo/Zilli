@@ -121,15 +121,15 @@ try {
   assert.equal((await backend.db.query('select user_gender from public.user_profiles')).rows[0].user_gender,'female');
   await assertStageReducedMotion(page);
   await assertStageTextIsolation(page);
-  await page.locator('#message').focus();await exists(b('Expand companion stage'));
+  await page.locator('#message').focus();await exists(b('Expand your shadow’s stage'));
   await page.waitForFunction(()=>document.querySelector('.stage').getBoundingClientRect().height<90);
   assert.ok((await page.locator('#message').boundingBox()).y+(await page.locator('#message').boundingBox()).height<=844);
   await shot('04-room-mobile-en-compact');
-  await b('Expand companion stage').click();await exists(b('Shrink companion stage'));
+  await b('Expand your shadow’s stage').click();await exists(b('Collapse your shadow’s stage'));
   await page.emulateMedia({reducedMotion:'no-preference'});
   assert.equal(await page.locator('.stage-wave i').first().evaluate(e=>getComputedStyle(e).animationName),'none');
   await page.locator('#message').fill(written);
-  if(await page.locator('.stage').getAttribute('data-compact')==='true') await b('Expand companion stage').click();
+  if(await page.locator('.stage').getAttribute('data-compact')==='true') await b('Expand your shadow’s stage').click();
   await page.locator('#message').blur();
   const verifyMotion=await watchStageMotion(page);
   await page.evaluate(()=>{
@@ -162,12 +162,15 @@ try {
   assert.equal((await backend.db.query('select user_gender from public.user_profiles')).rows[0].user_gender,'male');
   await page.locator('[name=biometricPin]').fill('0123');await b('Enable biometrics').click();await exists(b('Disable biometrics'));
   await b('Close').click();await exists(h('Nour Studio'));
-  await b('Lock screen').click();await exists(h('Your space is locked'));assert.equal(await page.getByText(written,{exact:true}).count(),0);
+  await b('Settings').click();
+  await b('Lock screen',page.getByRole('dialog',{name:'Settings'})).click();await exists(h('Your space is locked'));assert.equal(await page.getByText(written,{exact:true}).count(),0);
   await b('Unlock with biometrics').click();await exists(h('Nour Studio'));await exists(page.getByText(written,{exact:true}));
   await page.reload();await exists(h('Your space is locked'));assert.equal(await page.getByText(written,{exact:true}).count(),0);
   await page.locator('#unlock-pin').fill('0123');await b('Unlock space').click();await exists(page.getByText(written,{exact:true}));
   assert.equal(modelCalls.length,2);
-  await b('Switch to Arabic').click();await exists(h('مساحة الحديث'));
+  await b('Settings').click();
+  await b('Switch to Arabic',page.getByRole('dialog',{name:'Settings'})).click();
+  await b('إغلاق',page.getByRole('dialog',{name:'الإعدادات'})).click();await exists(h('مساحة الحديث'));
   assert.equal(await root.getAttribute('dir'),'rtl');assert.match(await root.getAttribute('class'),/\bdark\b/);
   const savedPrefs = await backend.db.query('select preferred_language,preferred_theme from public.user_profiles');
   assert.deepEqual(savedPrefs.rows,[{preferred_language:'ar',preferred_theme:'dark'}]);
@@ -258,7 +261,7 @@ try {
   const sw=await page.evaluate(async()=>{const r=await navigator.serviceWorker.ready;return new URL(r.active.scriptURL).pathname;});
   assert.equal(sw,'/sw.js');
   const manifest=await (await page.request.get(`${origin}/manifest.json`)).json();assert.equal(manifest.display,'standalone');
-  assert.equal(manifest.name,'ظلّي | Zilli');assert.equal(manifest.short_name,'ظلّي');assert.match(await page.title(),/Zilli/);
+  assert.equal(manifest.name,'Zilli');assert.equal(manifest.short_name,'Zilli');assert.equal(await page.title(),'Zilli');
   for(const icon of manifest.icons) assert.equal((await page.request.get(new URL(icon.src,origin).href)).status(),200);
   const soulPhrase='synthetic-only backup phrase for QA';
   assert.equal((await page.request.post(`${origin}/api/soul/export`,{headers:{origin:'https://outside.example'},data:{passphrase:soulPhrase}})).status(),403);

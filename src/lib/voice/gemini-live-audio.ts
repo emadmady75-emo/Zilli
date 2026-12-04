@@ -106,7 +106,10 @@ export async function createLiveCapture(
   }
 }
 
-export function createLivePlayback(context: AudioContext, analyser: AnalyserNode | null, onSpeaking: (speaking: boolean) => void) {
+export function createLivePlayback(
+  context: AudioContext, analyser: AnalyserNode | null, onSpeaking: (speaking: boolean) => void,
+  output: AudioNode = context.destination,
+) {
   const queued = new Set<AudioBufferSourceNode>();
   let tail = 0;
   let speaking = false;
@@ -138,7 +141,7 @@ export function createLivePlayback(context: AudioContext, analyser: AnalyserNode
         onEnded();
       };
       try {
-        source.connect(context.destination);
+        source.connect(output);
         if (analyser) source.connect(analyser);
         queued.add(source);
         source.start(start);

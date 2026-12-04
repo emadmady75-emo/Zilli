@@ -52,7 +52,7 @@ try {
   await button('Continue').click();
   const input = page.locator('[name=companionName]');
   const stage = page.locator('.stage h1');
-  const gender = name => button(name, page.getByRole('group', { name: 'Your companion' }));
+  const gender = name => button(name, page.getByRole('group', { name: 'Your shadow' }));
   assert.equal(await input.inputValue(), 'Adam');
   await gender('Female').click();
   assert.equal(await input.inputValue(), 'Nour');
@@ -62,7 +62,7 @@ try {
   await gender('Female').click();
   assert.equal(await input.inputValue(), 'Adam', 'first edit with unchanged visible value must claim the default as custom');
   assert.equal(await input.getAttribute('dir'), 'auto');
-  await page.getByLabel('Name your companion', { exact: true }).waitFor();
+  await page.getByLabel('Name your shadow', { exact: true }).waitFor();
   await input.fill('رَفيق Star');
   await button('Halo').click();
   assert.equal(await stage.textContent(), 'رَفيق Star');
@@ -76,8 +76,8 @@ try {
   await page.getByText('Synthetic greeting for Orbit QA testing.',{exact:true}).waitFor();
   await button('Settings').click();
   const drawer = page.getByRole('dialog', { name: 'Settings' });
-  await drawer.getByLabel('Name your companion').fill('Orbit QA');
-  await button('Male', drawer.getByRole('group', { name: 'Your companion' })).click();
+  await drawer.getByLabel('Name your shadow').fill('Orbit QA');
+  await button('Male', drawer.getByRole('group', { name: 'Your shadow' })).click();
   await button('Echo', drawer).click();
   assert.equal(await stage.textContent(), 'Orbit QA');
   await button('Save changes', drawer).click();

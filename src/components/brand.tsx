@@ -13,7 +13,7 @@ export function ZilliLogo({ variant = 'header' }: { variant?: 'header' | 'hero' 
 }
 
 export function Brand({ label }: { label: string }) {
-  return <span className="brand"><ZilliLogo/><span>{label}</span></span>;
+  return <span className="brand"><ZilliLogo/><span lang="en" dir="ltr">{label}</span></span>;
 }
 export function PublicHeader({ label }: { label: string }) {
   return <header className="header"><Brand label={label}/><PreferencesControls/></header>;

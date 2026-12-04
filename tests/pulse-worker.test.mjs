@@ -30,8 +30,8 @@ test('Service worker uses fixed, generic text and only honors locale', async () 
   assert.equal(notifications.length,2);
   assert.equal(notifications[0].title,'Zilli');
   assert.equal(notifications[0].body,'Open Zilli for a check-in.');
-  assert.equal(notifications[1].title,'ظلّي');
-  assert.equal(notifications[1].body,'افتح ظلّي علشان نطمن عليك.');
+  assert.equal(notifications[1].title,'Zilli');
+  assert.equal(notifications[1].body,'افتح Zilli علشان ظلّك يطمن عليك.');
   assert.deepEqual(notifications.map(({tag,icon})=>[tag,icon]),[
     ['mared-pulse','/icons/icon-192.png'],['mared-pulse','/icons/icon-192.png'],
   ]);

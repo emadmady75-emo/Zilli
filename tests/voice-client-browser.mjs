@@ -126,7 +126,7 @@ let page;
 const errors = [];
 try {
   browser = await chromium.launch({ channel: process.env.MARED_BROWSER_CHANNEL || 'chrome', args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${seed}%%noloop`] });
-  page = await browser.newPage({ viewport:{ width:390,height:844 } });
+  page = await browser.newPage({ viewport:{ width:390,height:844 }, isMobile:true, hasTouch:true });
   page.setDefaultTimeout(10_000);
   page.on('pageerror', error => errors.push(error));
   await page.addInitScript(() => {
@@ -134,6 +134,23 @@ try {
     window.audioUrls = [];
     window.revokedUrls = [];
     window.speechUtterances = [];
+    window.wakeRequests = 0;
+    window.wakeReleases = 0;
+    if (location.search === '?ar') {
+      Object.defineProperty(navigator, 'userAgent', { value:'iPhone' });
+      const permission = window.micPermission = Object.assign(new EventTarget(), { state:'granted' });
+      const query = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = descriptor => descriptor.name === 'microphone' ? Promise.resolve(permission) : query(descriptor);
+      Object.defineProperty(navigator, 'wakeLock', { value:{ async request(type) {
+        if (type !== 'screen') throw new Error('Unexpected lock type');
+        window.wakeRequests++;
+        return Object.assign(new EventTarget(), { released:false, async release() {
+          this.released = true;
+          window.wakeReleases++;
+          this.dispatchEvent(new Event('release'));
+        } });
+      } } });
+    }
     // Use the real decoder to reject a corrupt WAV, but stub system speech events.
     const synth = speechSynthesis;
     synth.getVoices = () => [];
@@ -162,6 +179,7 @@ try {
   await page.getByRole('button',{name:'Open test call'}).click();
   const dialog = page.getByRole('dialog');
   await dialog.waitFor();
+  await dialog.getByText('Talk with your shadow, without typing.', {exact:true}).waitFor();
   assert.equal(await page.evaluate(() => window.streams.length),0);
   const start = page.getByRole('button',{name:'Start call'});
   assert.equal(await start.evaluate(el=>el===document.activeElement),true);
@@ -222,14 +240,50 @@ try {
 
   await page.goto(`${origin}/?ar`);
   await page.getByRole('button',{name:'Open test call'}).click();
+  await dialog.getByText('اتكلم مع ظلّك من غير كتابة.', {exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.wakeRequests),0);
+  const permissionPrompt = dialog.getByText('المتصفح هيطلب إذن استخدام الميكروفون.', {exact:true});
+  await permissionPrompt.waitFor({state:'hidden'});
+  await page.evaluate(() => {
+    window.micPermission.state = 'prompt';
+    window.micPermission.dispatchEvent(new Event('change'));
+  });
+  await permissionPrompt.waitFor();
+  await page.evaluate(() => {
+    window.micPermission.state = 'granted';
+    window.micPermission.dispatchEvent(new Event('change'));
+  });
+  await permissionPrompt.waitFor({state:'hidden'});
+  await dialog.getByText('بيطلب الإذن كل مرة على آيفون؟', {exact:true}).click();
+  await dialog.getByText(/قائمة الصفحة ← إعدادات الموقع/).waitFor();
+  await dialog.getByText(/السماح \(Allow\) بيأثر على كل المواقع/).waitFor();
+  assert.equal(await page.evaluate(() => window.streams.length),0);
   await page.getByRole('button',{name:'بدء المكالمة'}).click();
   await page.getByRole('status').filter({hasText:'بسمعك…'}).waitFor();
+  await page.waitForFunction(() => window.wakeRequests === 1);
   assert.equal(await dialog.getAttribute('dir'),'rtl');
   assert.equal(await dialog.getAttribute('data-reduced-motion'),'true');
   assert.equal(await dialog.evaluate(el=>el.scrollWidth===el.clientWidth),true);
+  const controls = dialog.getByRole('group',{name:'أدوات المكالمة'}).getByRole('button');
+  assert.equal(await controls.count(),5);
+  for (const button of await controls.all()) {
+    const box = await button.boundingBox();
+    assert.ok(box && box.x>=0 && box.x+box.width<=390 && box.y>=0 && box.y+box.height<=844 && box.width>=44 && box.height>=44);
+  }
+  const mute = dialog.getByRole('button',{name:'كتم الميكروفون',exact:true});
+  await mute.click();
+  await dialog.getByRole('button',{name:'سبيكر',exact:true}).click();
+  const quiet = dialog.getByRole('button',{name:'وضع خاص',exact:true});
+  assert.equal(await quiet.getAttribute('aria-pressed'),'true');
+  await dialog.getByText(/مركز التحكم/).waitFor();
+  assert.equal(await mute.getAttribute('aria-pressed'),'true');
+  assert.deepEqual(await page.evaluate(() => window.streams.map(stream => stream.getAudioTracks()[0].enabled)),[false]);
+  await quiet.click();
+  await dialog.getByRole('button',{name:'سبيكر',exact:true}).waitFor();
   assert.equal(await page.locator('[class*="outerRing"]').evaluate(el=>getComputedStyle(el).transform),'matrix(1, 0, 0, 1, 0, 0)');
   await page.evaluate(()=>window.forceLock());
   await dialog.waitFor({state:'hidden'});
+  await page.waitForFunction(() => window.wakeReleases === 1);
   assert.equal(await page.evaluate(() => window.streams[0].getAudioTracks()[0].readyState),'ended');
   assert.equal(requests.filter(item=>item.url.endsWith('/summary')).length,1);
 
@@ -255,7 +309,7 @@ try {
   const cleaned = await page.evaluate(() => window.audioUrls.every(({url})=>window.revokedUrls.includes(url)));
   assert.equal(cleaned,true);
   assert.deepEqual(errors,[]);
-  console.log('PASS: Chromium fake-device capture, VAD, WAV/MP3 playback, captions provider/fallback, summary, RTL, and filler prewarm, thinking playback, handoff and teardown.');
+  console.log('PASS: Chromium 390px call controls, RTL, granted mic UX, wake-lock wiring, fake-device capture, VAD, WAV/MP3, speech fallback, fillers and teardown.');
 } catch (error) {
   console.error(await page?.evaluate(() => ({ UI:document.body.innerText, mediaError:window.mediaError, streams:window.streams?.length })), errors);
   throw error;

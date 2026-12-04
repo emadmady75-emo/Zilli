@@ -80,15 +80,27 @@ function fixture(t, { worklet = false, addModule = async () => {} } = {}) {
   return { analyser, capture, content, context, create, events, nodes, sources, track, worklets, get socket() { return sockets[0]; } };
 }
 
-async function connected(t, options) {
+async function connected(t, options, hooks) {
   const { createGeminiLiveClient } = await live();
-  const env = fixture(t, options), client = env.create(createGeminiLiveClient);
+  const env = fixture(t, options), client = env.create(createGeminiLiveClient, hooks);
   const startup = client.start();
   env.socket.open();
   env.socket.receive({ setupComplete: {} }, true);
   await startup;
   return { ...env, socket: env.socket, client };
 }
+
+test('native PCM stays queued on the shared output gain rather than bypassing private volume', async t => {
+  const output = { gain: { value: .28 } };
+  const env = await connected(t, undefined, { output });
+  env.content({ modelTurn: { parts: [audio(), audio()] } });
+  const [first, second] = env.sources;
+  assert.deepEqual(first.outputs, [output, env.analyser]);
+  assert.deepEqual(second.outputs, [output, env.analyser]);
+  assert.equal(second.at, first.at + first.buffer.duration);
+  assert.deepEqual(env.analyser.outputs, []);
+  assert.ok(env.nodes.filter(node => node.outputs.includes(env.context.destination)).every(node => node.gain?.value === 0));
+});
 
 test('uses constrained v1beta setup and sends mic PCM only after setupComplete and unmute', async t => {
   const { createGeminiLiveClient } = await live();

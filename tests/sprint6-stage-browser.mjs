@@ -86,7 +86,7 @@ try {
     const width=stage.offsetWidth, chat=stage.nextElementSibling.offsetWidth;
     return {ratio:width/(width+chat),orbit:stage.querySelector('.halo').getAnimations().map(a=>a.effect.getTiming().duration),transition:getComputedStyle(stage.querySelector('.orbit-ring-glow')).transitionProperty};
   });
-  assert.ok(Math.abs(metrics.ratio-.34)<.005,`34% desktop stage, measured ${metrics.ratio}`);
+  assert.ok(Math.abs(metrics.ratio-.33)<.005,`33% desktop stage, measured ${metrics.ratio}`);
   assert.deepEqual(metrics.orbit,[6500],'OS reduce alone retains companion ambient motion');
   assert.equal(metrics.transition,'none','OS reduce still suppresses the phase transition');
   await stage.evaluate(node=>{window.sprint6Halo=node.querySelector('.halo').getAnimations()[0];});
@@ -116,8 +116,11 @@ try {
     return stage.dataset.compact==='true'&&stage.getBoundingClientRect().height<90;
   });
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
-  assert.equal(await page.getByRole('button',{name:/افتح الذاكرة البصرية/}).count(),1);
-  console.log('Stage verified in Chromium: 34/66, memo isolation, listening/voice/blink/float, motion override, keyed jump, compact RTL.');
+  const visualPin=page.getByRole('button',{name:/افتح الذاكرة البصرية/});
+  assert.equal(await visualPin.count(),0,'the compact strip reserves space for the call and stage controls');
+  await page.evaluate(()=>window.updateStage({isCompact:false,language:'ar'}));
+  await visualPin.waitFor({state:'visible'});
+  console.log('Stage verified in Chromium: 33/67, memo isolation, listening/voice/blink/float, motion override, keyed jump, compact RTL.');
   await page.getByRole('button',{name:'Open settings'}).click();
   const dialog=page.getByRole('dialog',{name:'Settings'});
   const mood=dialog.getByRole('slider',{name:'Mood',exact:true});

@@ -31,7 +31,7 @@ test('a first native input event claims the name even when the edited value matc
 });
 
 test('both locales give the companion name its dedicated label', () => {
-  for (const [language, expected] of [['en', 'Name your companion'], ['ar', 'سمّي ظلّك']]) {
+  for (const [language, expected] of [['en', 'Name your shadow'], ['ar', 'سمّي ظلّك']]) {
     const label = fields(language, { value, update: () => {} });
     assert.equal(label.props.children[0], expected);
     assert.equal(label.props.children[1].props.dir, 'auto');

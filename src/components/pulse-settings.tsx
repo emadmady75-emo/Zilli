@@ -78,8 +78,8 @@ export function PulseSettings({onPulse}: {onPulse: (message:Message) => void}) {
       const {hook}:{hook:{message:Message;created:boolean}}=await response.json();
       if (!hook?.message?.id) throw new Error('Pulse unavailable');
       if (hook.created && status?.active && supported && Notification.permission==='granted') {
-        void navigator.serviceWorker.getRegistration().then(registration=>registration?.showNotification(language==='ar'?'ظلّي':'Zilli',{
-          body:language==='ar'?'افتح ظلّي علشان نطمن عليك.':'Open Zilli for a check-in.',tag:'mared-pulse',icon:'/icons/icon-192.png',lang:language,dir:language==='ar'?'rtl':'ltr',
+        void navigator.serviceWorker.getRegistration().then(registration=>registration?.showNotification('Zilli',{
+          body:language==='ar'?'افتح Zilli علشان ظلّك يطمن عليك.':'Open Zilli for a check-in.',tag:'mared-pulse',icon:'/icons/icon-192.png',lang:language,dir:language==='ar'?'rtl':'ltr',
         })).catch(()=>{});
       }
       onPulse(hook.message);
@@ -88,7 +88,7 @@ export function PulseSettings({onPulse}: {onPulse: (message:Message) => void}) {
   }
 
   return <section aria-labelledby={id} aria-busy={working||testing}>
-    <h3 id={id}>{language==='ar'?'نبض الرفيق والإشعارات':'Companion Pulse & Notifications'}</h3>
+    <h3 id={id}>{language==='ar'?'نبض ظلّك والإشعارات':'Pulse & Notifications'}</h3>
     <p className="hint">{t.hint}</p>
     <div className="actions">
       <button className="secondary" type="button" disabled={testing} onClick={()=>void testPulse()}>{language==='ar'?'جرّب نبضة الآن':'Test a Pulse Hook Now'}</button>

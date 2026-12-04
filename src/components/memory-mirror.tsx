@@ -10,7 +10,7 @@ import styles from './memory-mirror.module.css';
 
 const mirrorCopy = {
   en: {
-    title:'Memory Mirror', intro:'Review what your companion remembers. Edit or remove anything that’s not right.',
+    title:'Memory Mirror', intro:'Review what your shadow remembers. Edit or remove anything that’s not right.',
     identity:'Identity', bio:'About you', emptyBio:'No summary yet.', lifePace:'Life pace', calm:'Calm', balanced:'Balanced', fast:'Fast',
     traits:'Traits', emptyTraits:'No traits remembered yet.', preferences:'Preferences', emptyPreferences:'No preferences remembered yet.',
     loops:'Open loops', emptyLoops:'No active follow-ups.', limitedLoops:'Showing up to 20 active follow-ups at a time.', resolve:'Mark resolved',
@@ -22,7 +22,7 @@ const mirrorCopy = {
     preference:'Preference', trait:'Trait', pinRequired:'Enter your PIN to show vault titles.', vaultEmpty:'No titles to show.',
   },
   ar: {
-    title:'مرآة الذاكرة', intro:'بصّ على اللي رفيقك فاكره عنك. عدّل أو امسح أي حاجة مش مظبوطة.',
+    title:'مرآة الذاكرة', intro:'بصّ على اللي ظلّك فاكره عنك. عدّل أو امسح أي حاجة مش مظبوطة.',
     identity:'عنّك', bio:'نبذة عنك', emptyBio:'مفيش نبذة لسه.', lifePace:'وتيرة حياتك', calm:'هادية', balanced:'متوازنة', fast:'سريعة',
     traits:'الصفات', emptyTraits:'مفيش صفات محفوظة لسه.', preferences:'التفضيلات', emptyPreferences:'مفيش تفضيلات محفوظة لسه.',
     loops:'مواضيع للمتابعة', emptyLoops:'مفيش مواضيع مفتوحة للمتابعة.', limitedLoops:'بيظهر لحد ٢٠ موضوع متابعة في كل مرة.', resolve:'علّم كمكتمل',

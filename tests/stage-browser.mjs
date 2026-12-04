@@ -46,7 +46,7 @@ export async function installStageProbe(context) {
           properties: animatedProperties(animation),
         }))),
         ringTransition: [ringTransition.transitionProperty, ringTransition.transitionDuration],
-        layoutTransition: getComputedStyle(stage).transitionDuration,
+        layoutTransition: [getComputedStyle(stage).transitionProperty, getComputedStyle(stage).transitionDuration],
       };
     };
     window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
@@ -157,7 +157,9 @@ export async function watchStageMotion(page) {
     return { ...sample, ambient: sample.ambient.map(({ animation, ...motion }) => motion) };
   });
   assert.deepEqual(baseline.ringTransition, ['opacity', '0.7s'], 'The ring phase emphasis must transition only opacity over 700ms');
-  assert.equal(baseline.layoutTransition, '0s', 'Stage compaction must not transition layout');
+  const mobile = await page.evaluate(() => matchMedia('(max-width: 1023px)').matches);
+  if (mobile) assert.deepEqual(baseline.layoutTransition, ['block-size','0.2s'], 'only the mobile stage height transitions');
+  else assert.equal(baseline.layoutTransition[1], '0s', 'the desktop stage does not animate layout');
   assert.equal(baseline.aura.length, 2);
   for (const layer of baseline.aura) {
     assert.match(layer.backgroundImage, /^radial-gradient\(/);

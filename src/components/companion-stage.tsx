@@ -34,6 +34,7 @@ type StageProps = {
   moment: string;
   present: string;
   toggleLabel?: string;
+  onToggle?: () => void;
   language?: Language;
   visualPinCount?: number;
   visualPinJumpKey?: string;
@@ -44,7 +45,7 @@ type StageProps = {
 
 export const CompanionStage = memo(function CompanionStage({
   companionName, avatarPreset, auraColor, moodTag, isThinking = false, isStreaming = false,
-  typing = false, reducedMotion = false, isCompact = false, moment, present, toggleLabel,
+  typing = false, reducedMotion = false, isCompact = false, moment, present, toggleLabel, onToggle,
   language = 'en', visualPinCount = 0, visualPinJumpKey, onVisualPinJump, onCall, callDisabled,
 }: StageProps) {
   const phase = isStreaming ? 'speaking' : isThinking ? 'thinking' : typing ? 'listening' : 'idle';
@@ -61,8 +62,8 @@ export const CompanionStage = memo(function CompanionStage({
     </div>
     <div className="stage-label"><h1><bdi>{companionName}</bdi></h1>
       <div className="stage-presence-card">
-        {!isCompact&&<span className="stage-presence-title">{ar?'نبض اليوم':'Live presence'}</span>}
-        <div className="stage-presence-row"><span className="presence"><i aria-hidden="true" data-stage-listening/>{phase==='listening'?(ar?'بسمعك':'Listening'):present}</span>
+        <span className="stage-presence-title">{ar?'نبض اليوم':'Live presence'}</span>
+        <div className="stage-presence-row"><span className="presence"><i aria-hidden="true" data-stage-listening/><span>{phase==='listening'?(ar?'بسمعك':'Listening'):present}</span></span>
         {pinText && (visualPinJumpKey && onVisualPinJump
           ? <button type="button" className="stage-pins" aria-label={`${ar?'افتح الذاكرة البصرية':'Open visual memories'} · ${pinCount} ${pinLabel}`} onClick={()=>onVisualPinJump(visualPinJumpKey)}>{pinText}</button>
           : <span className="stage-pins">{pinText}</span>)}
@@ -71,6 +72,6 @@ export const CompanionStage = memo(function CompanionStage({
       </div>
     </div>
     <div className="stage-wave" aria-hidden="true"><i/><i/><i/><i/><i/></div>
-    {toggleLabel && <button type="button" data-stage-toggle className="icon stage-toggle" aria-label={toggleLabel} aria-expanded={!isCompact}>{isCompact?<ChevronDown size={19}/>:<ChevronUp size={19}/>}</button>}
+    {toggleLabel && <button type="button" data-stage-toggle className="icon stage-toggle" aria-label={toggleLabel} aria-expanded={!isCompact} onClick={onToggle}>{isCompact?<ChevronDown size={19} aria-hidden="true"/>:<ChevronUp size={19} aria-hidden="true"/>}</button>}
   </section>;
 });

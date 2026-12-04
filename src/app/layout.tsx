@@ -8,7 +8,7 @@ import './globals.css';
 
 const arabic = IBM_Plex_Sans_Arabic({ subsets: ['arabic','latin'], weight: ['400','500','600','700'], variable: '--font-ar', display:'swap' });
 const english = Plus_Jakarta_Sans({ subsets: ['latin'], variable: '--font-en', display:'swap' });
-export const metadata: Metadata = { title: 'ظلّي | Zilli', description: 'Your space with Zilli.', manifest:'/manifest.json', appleWebApp: { capable:true, statusBarStyle:'default', title:'ظلّي' }, robots: { index:false, follow:false } };
+export const metadata: Metadata = { title: 'Zilli', description: 'Your space with Zilli.', manifest:'/manifest.json', appleWebApp: { capable:true, statusBarStyle:'default', title:'Zilli' }, robots: { index:false, follow:false } };
 export const viewport: Viewport = { width:'device-width', initialScale:1, viewportFit:'cover', themeColor:'#09090B' };
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const preferences = await readPreferences();

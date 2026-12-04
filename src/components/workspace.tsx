@@ -78,7 +78,8 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const [phase,setPhase]=useState<'idle'|'thinking'|'speaking'>('idle');
   const [incoming,setIncoming]=useState<Mood>();
   const [chatError,setChatError]=useState<keyof Copy|'quoteUnavailable'>();
-  const [compact,setCompact]=useState(false);
+  const [compact,setCompact]=useState(true);
+  const toggleStage=useCallback(()=>setCompact(value=>!value),[]);
   const [draftQuote,setDraftQuote]=useState<DraftQuote|null>(null);
   const [highlighted,setHighlighted]=useState<string|null>(null);
   const highlightTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -88,6 +89,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const [reacting,setReacting]=useState<ReadonlySet<string>>(new Set());
   const reactionRequests=useRef(new Map<string,AbortController>());
 
+  const frame = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const latestRequest=useRef<AbortController|null>(null);
   const knownHead=useRef<MessageCursor|null>(null);
@@ -221,6 +223,20 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     return () => request.abort();
   },[retry]);
   useEffect(()=>()=>{active.current?.abort();olderRequest.current?.abort();stopReactions();clearTimeout(highlightTimer.current);},[stopReactions]);
+  useEffect(()=>{
+    const shell=frame.current, viewport=window.visualViewport;
+    if (!shell || !viewport) return;
+    // Some mobile browsers resize only the visual viewport when the keyboard opens.
+    function syncViewport() {
+      if (!shell || !viewport) return;
+      if (viewport.scale===1 && viewport.height>0 && viewport.height<window.innerHeight) {
+        shell.style.setProperty('--workspace-visible-height',`${viewport.height}px`);
+      } else shell.style.removeProperty('--workspace-visible-height');
+    }
+    syncViewport();
+    viewport.addEventListener('resize',syncViewport);
+    return ()=>viewport.removeEventListener('resize',syncViewport);
+  },[]);
   const syncStickyTimeline=useCallback(()=>{
     const room=timeline.current;
     if (!room) return;
@@ -347,21 +363,25 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     failedSubmission.current=null;
     setLastModel(undefined);
     setHistoryPage(emptyTimeline);setOlderState('idle');setState('ready');
-    setSessionReplies({});setEntry('');setFiles([]);setFileError(undefined);setChatError(undefined);setReply('');setIncoming(undefined);setCompact(false);
+    setSessionReplies({});setEntry('');setFiles([]);setFileError(undefined);setChatError(undefined);setReply('');setIncoming(undefined);setCompact(true);
     autoEncounter.current=true;
     void generate({mode:'first_encounter'});
   }
-  return <div className="frame" style={auraStyle(draft.aura)}><header className="header"><Brand label={copy.brand}/><div className="header-actions">
-    <button className="icon" type="button" disabled={pending||!!call||state!=='ready'} aria-label={language==='ar'?'مكالمة':'Call'} title={language==='ar'?'مكالمة':'Call'} onClick={openCall}><Phone size={18} aria-hidden="true"/></button>
-    <PreferencesControls/><button className="icon" type="button" disabled={!hasPin && pending} aria-label={copy.lock} onClick={() => hasPin ? lock() : setSettings('privacy')}><LockKeyhole size={18}/></button>
-    <button className="icon" type="button" disabled={pending} aria-label={copy.settings} onClick={() => setSettings('general')}><Settings2 size={19}/></button>
-    <button className="icon" type="button" disabled={pending} aria-label={copy.memoryMirror} onClick={()=>setMirror(true)}><Sparkles size={18}/></button>
+  const callLabel=language==='ar'?'مكالمة':'Call';
+  const callDisabled=pending||!!call||state!=='ready';
+  const lockDisabled=!hasPin&&pending;
+  const handleLock=()=>hasPin?lock():setSettings('privacy');
+  return <div ref={frame} className="frame workspace-frame" style={auraStyle(draft.aura)}><header className="header"><Brand label={copy.brand}/><div className="header-actions">
+    <button className="icon" type="button" disabled={callDisabled} aria-label={callLabel} title={callLabel} onClick={openCall}><Phone size={18} aria-hidden="true"/></button>
+    <div className="workspace-desktop-actions"><PreferencesControls/><button className="icon" type="button" disabled={lockDisabled} aria-label={copy.lock} title={copy.lock} onClick={handleLock}><LockKeyhole size={18} aria-hidden="true"/></button></div>
+    <button className="icon" type="button" disabled={pending} aria-label={copy.memoryMirror} title={copy.memoryMirror} onClick={()=>setMirror(true)}><Sparkles size={18} aria-hidden="true"/></button>
+    <button className="icon" type="button" disabled={pending} aria-label={copy.settings} title={copy.settings} onClick={() => setSettings('general')}><Settings2 size={19} aria-hidden="true"/></button>
   </div></header>
-  <main className="room" onClick={e=>{if(e.target instanceof Element && e.target.closest('[data-stage-toggle]')) setCompact(v=>!v);}}><CompanionStage companionName={draft.name} avatarPreset={draft.avatar} auraColor={draft.aura} moment={messages.length<2?copy.cafe:copy.moment}
+  <main className="room"><CompanionStage companionName={draft.name} avatarPreset={draft.avatar} auraColor={draft.aura} moment={messages.length<2?copy.cafe:copy.moment}
     present={pending?`${draft.name} · ${phase==='thinking'?thinking:speaking}`:mood?copy[feeling[mood]]:copy.present} moodTag={mood} isThinking={phase==='thinking'} isStreaming={phase==='speaking'}
     typing={composing&&!pending&&!!entry.trim()} language={language} reducedMotion={draft.reducedMotion} visualPinCount={visualMemory.pins.length}
     visualPinJumpKey={visualMemory.pins[0]?.message_id} onVisualPinJump={openVisualMemory}
-    isCompact={compact} toggleLabel={compact?copy.expandStage:copy.shrinkStage} onCall={openCall} callDisabled={pending||!!call||state!=='ready'}/>
+    isCompact={compact} toggleLabel={compact?copy.expandStage:copy.shrinkStage} onToggle={toggleStage} onCall={openCall} callDisabled={callDisabled}/>
     <section className="glass conversation" aria-labelledby="room-title"
       onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth.current++;if(!pending&&state==='ready')setDragging(true);}}}
       onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();}}
@@ -425,7 +445,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       </footer>
     </section>
   </main>
-  {settings && <SettingsDrawer providerLabel={providerLabel} lastModel={lastModel} saved={saved} hasPin={hasPin} biometrics={biometrics} onBio={onBio} close={() => {setSettings(null);setDraft(saved);}} preview={setDraft} onSave={c => {onSave(c);setDraft(c);}} onPin={onPin} onWipe={reset} privacyFirst={settings === 'privacy'} onPulse={showPulse} onMirror={()=>{setSettings(null);setDraft(saved);setMirror(true);}}/>}
+  {settings && <SettingsDrawer providerLabel={providerLabel} lastModel={lastModel} saved={saved} hasPin={hasPin} biometrics={biometrics} onBio={onBio} close={() => {setSettings(null);setDraft(saved);}} preview={setDraft} onSave={c => {onSave(c);setDraft(c);}} onPin={onPin} onWipe={reset} privacyFirst={settings === 'privacy'} onLock={handleLock} lockDisabled={lockDisabled} onPulse={showPulse} onMirror={()=>{setSettings(null);setDraft(saved);setMirror(true);}}/>}
   {mirror && <MemoryMirror companionName={saved.name} hasPin={hasPin} visualMemory={visualMemory} onClose={()=>setMirror(false)}/>}
   {call&&<VoiceCall language={language} name={saved.name} gender={saved.gender} avatar={saved.avatar} aura={saved.aura} reducedMotion={saved.reducedMotion} onClose={closeCall} onMessages={addVoiceMessages}/>}
   </div>;

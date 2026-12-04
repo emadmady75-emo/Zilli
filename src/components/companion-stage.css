@@ -1,6 +1,4 @@
-/* Scoped to the companion stage; the desktop split does not touch onboarding. */
-@media (min-width: 800px) {
-  .room:has(> [data-zilli-stage]) { grid-template-columns: minmax(0, 34fr) minmax(0, 66fr); }
+@media (width >= 64rem) {
   .room > [data-zilli-stage] .orbit { width: clamp(148px, 19vw, 250px); }
 }
 
@@ -14,7 +12,7 @@
 }
 .room > [data-zilli-stage] .stage-label { padding-inline-end: 34px; }
 .room > [data-zilli-stage] .stage-label h1 { font-size: clamp(1.65rem,4vw,3rem); }
-[data-zilli-stage][data-compact=false] .stage-presence-card { padding:8px 10px;margin-block-start:8px;border:1px solid var(--border);border-radius:12px;background:var(--card); }
+[data-zilli-stage] .stage-presence-card { padding:8px 10px;margin-block-start:8px;border:1px solid var(--border);border-radius:12px;background:var(--card); }
 [data-zilli-stage] .stage-presence-title { display:block;color:var(--muted);font-size:.7rem;font-weight:650;margin-block-end:3px; }
 [data-zilli-stage] .stage-presence-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 [data-zilli-stage] .presence { min-width: 0; overflow-wrap: anywhere; }
@@ -58,8 +56,45 @@
 }
 [data-zilli-stage][data-reduced-motion=true] :is(.halo,.orbit-ring-glow .orbit-ring) { will-change: auto; }
 
-@media (max-width: 799px) {
-  .room > [data-zilli-stage][data-compact=true] .stage-label { padding-inline-end: 0; }
-  .room > [data-zilli-stage][data-compact=true] .stage-presence-row { gap: 3px 6px; }
-  .room > [data-zilli-stage][data-compact=true] .stage-pins { min-height: 24px; padding: 2px 5px; line-height: 1.2; }
+.stage-toggle { display:none; }
+
+@media (width < 64rem) {
+  .room > [data-zilli-stage] {
+    flex:0 1 auto;
+    min-block-size:48px;
+    block-size:min(18rem,38dvh);
+    max-block-size:38dvh;
+    grid-template-rows:auto minmax(0,1fr) auto;
+    gap:4px;
+    padding:8px 10px;
+    border-radius:17px;
+    transition:block-size .2s ease;
+  }
+  .room > [data-zilli-stage] .stage-eyebrow { max-inline-size:calc(100% - 114px); }
+  .room > [data-zilli-stage] .stage-eyebrow svg { flex:none; }
+  .room > [data-zilli-stage] .orbit { width:auto;height:100%;max-height:132px; }
+  .room > [data-zilli-stage] .stage-label { position:static;min-inline-size:0;padding-block-end:0; }
+  .room > [data-zilli-stage] .stage-label h1 { font-size:clamp(1.2rem,4vw,1.65rem); }
+  .room > [data-zilli-stage] button.stage-call {
+    position:absolute;inset-block-start:5px;inset-inline-end:46px;z-index:1;
+    min-block-size:36px;padding-inline:8px;white-space:nowrap;
+  }
+  .room > [data-zilli-stage] .stage-toggle {
+    display:grid;place-items:center;position:absolute;inset-block-start:1px;inset-inline-end:1px;z-index:1;
+    min-inline-size:44px;padding:0;background:transparent;border-color:transparent;
+  }
+  .room > [data-zilli-stage] .stage-toggle:focus-visible { outline-offset:-4px; }
+  .room > [data-zilli-stage][data-compact=true] {
+    display:flex;align-items:center;gap:8px;block-size:48px;
+    padding:0 8px;padding-inline-end:126px;
+  }
+  .room > [data-zilli-stage][data-compact=true] .orbit { flex:none;width:34px;height:34px; }
+  .room > [data-zilli-stage][data-compact=true] :is(.stage-eyebrow,.stage-wave,.stage-presence-title) { display:none; }
+  .room > [data-zilli-stage][data-compact=true] .stage-label { padding-inline-end:0; }
+  .room > [data-zilli-stage][data-compact=true] .stage-label h1 { font-size:.9rem;margin:0; }
+  .room > [data-zilli-stage][data-compact=true] .stage-presence-card { margin:0;padding:0;border:0;background:none; }
+  .room > [data-zilli-stage][data-compact=true] .stage-presence-row { flex-wrap:nowrap;gap:4px; }
+  .room > [data-zilli-stage][data-compact=true] .presence { gap:5px;font-size:.72rem;line-height:1.25; }
+  .room > [data-zilli-stage][data-compact=true] :is(.presence span,h1) { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+  .room > [data-zilli-stage][data-compact=true] .stage-pins:not(.stage-call) { display:none; }
 }

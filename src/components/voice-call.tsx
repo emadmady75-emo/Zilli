@@ -1,9 +1,10 @@
 'use client';
 
-import { AudioLines, Captions, Hand, Mic, MicOff, Phone, PhoneOff, Play, Square, X } from 'lucide-react';
+import { AudioLines, Captions, Hand, Headphones, Mic, MicOff, Phone, PhoneOff, Play, Square, Volume2, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AvatarArt, auraStyle } from './companion-stage';
 import { initialCallState, VoiceCallSession, type CallCaption, type CallState } from '@/lib/voice/client-call';
+import { useWakeLock } from '@/lib/voice/useWakeLock';
 import type { VoiceIssue, VoiceProvider } from '@/lib/voice/client-api';
 import type { Aura, Avatar } from '@/lib/preferences';
 import type { Message } from '@/lib/supabase/types';
@@ -23,23 +24,33 @@ export type VoiceCallProps = {
 const COPY = {
   en: {
     title: 'Voice call', close: 'Close call', start: 'Start call', hangUp: 'End call',
-    ready: 'Talk with your companion, without typing.', permission: 'Your browser will ask to use your microphone.',
+    ready: 'Talk with your shadow, without typing.', permission: 'Your browser will ask to use your microphone.',
+    iosPermissionTip: 'Asked for mic permission every time on iPhone?',
+    iosPermissionSite: 'In Safari, open the Page Menu → Website Settings → Microphone → Allow for this site only.',
+    iosPermissionGlobal: 'Changing Settings → Safari → Microphone → Allow applies to all sites. On newer iOS versions, Safari is under Apps.',
     starting: 'Connecting your microphone…', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking…', muted: 'Microphone muted',
     manualReady: 'Ready to listen', recording: 'Recording…', talk: 'Tap to talk', send: 'Send recording', interrupt: 'Interrupt & talk', interruptMuted: 'Stop speaking',
-    playbackReady: 'Tap to hear the reply', play: 'Play reply',
+    playbackReady: 'Tap to hear the reply', play: 'Play reply', resume: 'Resume audio', resumeHint: 'Tap to restore call audio',
     auto: 'Auto-listen', manual: 'Manual mode', automaticHint: 'Pause when you’re done and your message will send.',
     mute: 'Mute mic', captions: 'Captions', captionsEmpty: 'Captions will appear here as you talk.',
+    speaker: 'Speaker', quiet: 'Private',
+    iosQuietHint: 'Private lowers the volume. To change the output, use Control Center or Bluetooth.',
     voiceEngine: 'Voice engine',
     you: 'You', sources: 'Sources', elapsed: 'Call duration', controls: 'Call controls',
   },
   ar: {
     title: 'وضع المكالمة', close: 'اقفل المكالمة', start: 'بدء المكالمة', hangUp: 'إنهاء المكالمة',
-    ready: 'اتكلم مع رفيقك من غير كتابة.', permission: 'المتصفح هيطلب إذن استخدام الميكروفون.',
+    ready: 'اتكلم مع ظلّك من غير كتابة.', permission: 'المتصفح هيطلب إذن استخدام الميكروفون.',
+    iosPermissionTip: 'بيطلب الإذن كل مرة على آيفون؟',
+    iosPermissionSite: 'في Safari، افتح قائمة الصفحة ← إعدادات الموقع ← الميكروفون ← السماح للموقع ده بس.',
+    iosPermissionGlobal: 'الإعدادات ← Safari ← الميكروفون ← السماح (Allow) بيأثر على كل المواقع. في الإصدارات الأحدث، Safari موجود تحت التطبيقات.',
     starting: 'بنوصّل الميكروفون…', listening: 'بسمعك…', thinking: 'بفكّر…', speaking: 'بتكلّم…', muted: 'الميكروفون مكتوم',
     manualReady: 'جاهز أسمعك', recording: 'بسجّل…', talk: 'اضغط واتكلم', send: 'ابعت التسجيل', interrupt: 'قاطِع واتكلم', interruptMuted: 'وقّف الرد الصوتي',
-    playbackReady: 'اضغط عشان تسمع الرد', play: 'شغّل الرد',
+    playbackReady: 'اضغط عشان تسمع الرد', play: 'شغّل الرد', resume: 'رجّع صوت المكالمة', resumeHint: 'اضغط عشان ترجع صوت المكالمة',
     auto: 'استماع تلقائي', manual: 'وضع يدوي', automaticHint: 'لما تخلص كلام، اسكت شوية عشان رسالتك تتبعت.',
     mute: 'كتم الميكروفون', captions: 'الترجمة', captionsEmpty: 'الكلام هيظهر هنا أثناء المكالمة.',
+    speaker: 'سبيكر', quiet: 'وضع خاص',
+    iosQuietHint: 'الوضع الخاص بيوطّي الصوت. لتغيير مخرج الصوت استخدم مركز التحكم أو البلوتوث.',
     voiceEngine: 'مصدر الصوت',
     you: 'أنت', sources: 'المصادر', elapsed: 'مدة المكالمة', controls: 'أدوات المكالمة',
   },
@@ -93,9 +104,33 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
   const [audioKey, setAudioKey] = useState(0);
   const [captions, setCaptions] = useState(false);
   const [caption, setCaption] = useState<CallCaption | null>(null);
+  const [micGranted, setMicGranted] = useState(false);
+  const [ios, setIOS] = useState(false);
   const active = state.startedAt !== null;
   const canInterrupt = state.phase === 'speaking' || state.fillerPlaying;
   const canTalk = active && state.phase === 'listening' && state.mode === 'manual' && !state.muted;
+  useWakeLock(state.phase !== 'ready');
+
+  useEffect(() => {
+    setIOS(/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+    let stale = false;
+    let status: PermissionStatus | undefined;
+    const sync = () => setMicGranted(status?.state === 'granted');
+    void (async () => {
+      try {
+        const permission = await navigator.permissions?.query({ name: 'microphone' });
+        if (!permission || stale) return;
+        status = permission;
+        status.addEventListener('change', sync);
+        sync();
+      } catch { /* Some browsers expose Permissions but do not support the microphone descriptor. */ }
+    })();
+    return () => {
+      stale = true;
+      status?.removeEventListener('change', sync);
+    };
+  }, []);
 
   useLayoutEffect(() => { callbacks.current = { onClose, onMessages }; }, [onClose, onMessages]);
   useLayoutEffect(() => {
@@ -161,9 +196,11 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
     close();
   }
 
-  const status = state.phase === 'listening'
+  const status = state.needsAudioResume && active ? copy.resumeHint
+    : state.needsPlaybackTap ? copy.playbackReady
+    : state.phase === 'listening'
     ? state.muted ? copy.muted : state.mode === 'manual' ? (state.recording ? copy.recording : copy.manualReady) : copy.listening
-    : state.needsPlaybackTap ? copy.playbackReady : copy[state.phase];
+    : copy[state.phase];
   const interruptLabel = state.muted ? copy.interruptMuted : copy.interrupt;
 
   return <dialog ref={dialog} className={styles.dialog} style={auraStyle(aura)} dir={language === 'ar' ? 'rtl' : 'ltr'} lang={language}
@@ -199,7 +236,11 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
         {state.issue && <div className={styles.issue} role="status">{ISSUES[state.issue][language]}</div>}
         {!active && <div className={styles.startArea}>
           {state.phase === 'ready' && <button ref={startButton} type="button" className={styles.primary} onClick={start}><Phone size={19} aria-hidden="true" />{copy.start}</button>}
-          <small>{copy.permission}</small>
+          {state.phase === 'ready' && !micGranted && <small>{copy.permission}</small>}
+          {state.phase === 'ready' && ios && <details className={styles.permissionTip}>
+            <summary>{copy.iosPermissionTip}</summary>
+            <p>{copy.iosPermissionSite}</p><p>{copy.iosPermissionGlobal}</p>
+          </details>}
         </div>}
         {active && <>
           {captions && <div className={styles.captions} aria-label={copy.captions} role="region" tabIndex={0}>
@@ -218,7 +259,7 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
             </ul>}
           </div>}
           <div className={styles.action}>
-            {state.needsPlaybackTap ? <button type="button" className={styles.primary} onClick={() => session.current?.allowPlayback()}><Play size={18} aria-hidden="true" />{copy.play}</button>
+            {state.needsPlaybackTap || state.needsAudioResume ? <button type="button" className={styles.primary} onClick={() => session.current?.allowPlayback()}><Play size={18} aria-hidden="true" />{state.needsAudioResume ? copy.resume : copy.play}</button>
               : canInterrupt ? <button type="button" className={styles.primary} onClick={() => session.current?.interrupt()}><Hand size={18} aria-hidden="true" />{interruptLabel}</button>
               : canTalk ? <button type="button" data-recording={state.recording} className={styles.primary} onClick={() => session.current?.manualTalk()}>
                 {state.recording ? <Square size={16} aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}{state.recording ? copy.send : copy.talk}
@@ -236,8 +277,13 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
               {state.mode === 'auto' ? <AudioLines size={20} aria-hidden="true" /> : <Hand size={20} aria-hidden="true" />}
               <span>{state.mode === 'auto' ? copy.auto : copy.manual}</span>
             </button>
+            <button type="button" className={styles.control} aria-pressed={state.privateOutput} onClick={() => session.current?.setPrivateOutput(!state.privateOutput)}>
+              {state.privateOutput ? <Headphones size={20} aria-hidden="true" /> : <Volume2 size={20} aria-hidden="true" />}
+              <span>{state.privateOutput ? copy.quiet : copy.speaker}</span>
+            </button>
             <button type="button" className={styles.hangUp} onClick={hangUp}><PhoneOff size={22} aria-hidden="true" /><span>{copy.hangUp}</span></button>
           </div>
+          {ios && state.privateOutput && <small className={styles.quietHint}>{copy.iosQuietHint}</small>}
         </>}
       </div>
     </div>

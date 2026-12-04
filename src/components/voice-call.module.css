@@ -94,6 +94,10 @@ button.portrait:hover { border-color: var(--voice-soft); }
 .bottom { display: grid; gap: 10px; min-inline-size: 0; }
 .bottom small { color: var(--voice-muted); text-align: center; font-size: .8rem; }
 .startArea { min-block-size: 80px; display: grid; justify-items: center; align-content: end; gap: 10px; padding-block-end: 8px; }
+.permissionTip, .quietHint { max-inline-size: 100%; margin-inline: auto; color: var(--voice-muted); text-align: center; font-size: .8rem; line-height: 1.45; }
+.permissionTip summary { cursor: pointer; padding-block: 5px; }
+.permissionTip summary:focus-visible { outline: 2px solid #f4eaff; outline-offset: 3px; }
+.permissionTip p { margin: 4px 0 0; }
 .action { display: grid; place-items: center; min-block-size: 48px; }
 .primary {
   display: inline-flex;
@@ -121,7 +125,7 @@ button.portrait:hover { border-color: var(--voice-soft); }
 .captions a { color: #dcd4ff; text-decoration: underline; }
 .controls {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   padding: 8px;
   gap: 6px;
   border: 1px solid #ffffff25;

@@ -35,15 +35,18 @@ function browser(t, live = false) {
     assert.fail(`Unexpected fetch: ${path}`);
   });
   const devices = { getUserMedia:async () => {requestedPermissions++; return stream;} };
+  const document = Object.assign(new EventTarget(), { visibilityState:'visible' });
   const globals = {
-    navigator: {mediaDevices:devices},
-    window: {AudioContext: class {
-      constructor(){context=this;this.destination={};this.state='suspended';}
-      resume(){this.state='running';return Promise.resolve();}
+    document,
+    navigator: {mediaDevices:devices,audioSession:{type:'ambient'}},
+    window: {AudioContext: class extends EventTarget {
+      constructor(){super();context=this;this.destination={};this.state='suspended';this.currentTime=0;this.resumes=0;}
+      resume(){this.resumes++;this.state='running';return Promise.resolve();}
       close(){this.state='closed';return Promise.resolve();}
       createMediaStreamSource(){return {connect(){},disconnect(){}};}
       createMediaElementSource(){return {connect(){},disconnect(){}};}
       createAnalyser(){analyserCount++; return {fftSize:8,outputs:[],connect(node){this.outputs.push(node);},disconnect(){this.outputs=[];},getFloatTimeDomainData(data){data.fill(level);}};}
+      createGain(){return this.outputGain={gain:{value:1,cancelScheduledValues(){},setTargetAtTime(value){this.value=value;}},connect(){},disconnect(){}};}
     },speechSynthesis:{getVoices:()=>[],cancel(){speechCalls.push('cancel');},speak(utterance){speechCalls.push(utterance);}}},
     SpeechSynthesisUtterance:class { constructor(text){this.text=text;} },
     MediaRecorder: class {
@@ -463,4 +466,119 @@ test('a non-Edge primary silently skips clip requests and has no effect on reply
   assert.equal(fixture.fetchPaths.filter(({path})=>path.startsWith('/api/voice/filler?')).length,1);
   pending.resolve(edgeReply());
   await waitFor(()=>fixture.element.playCalls.length===2);
+});
+
+test('unlock resumes interrupted audio and retries the same paused reply without opening the mic', async t=>{
+  const fixture=browser(t);
+  const session=fixture.createSession(options(fixture));
+  await session.start();
+  manualTurn(fixture,session);
+  await waitFor(()=>fixture.element.playCalls.length===2);
+  const url=fixture.element.src;
+  const before=fixture.context.resumes;
+  document.visibilityState='hidden';
+  fixture.context.state='interrupted';
+  fixture.element.pause();
+  fixture.context.dispatchEvent(new Event('statechange'));
+  assert.equal(fixture.context.resumes,before);
+  document.visibilityState='visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await waitFor(()=>fixture.element.playCalls.length===3);
+  assert.equal(fixture.context.resumes,before+1);
+  assert.equal(fixture.element.playCalls.at(-1),url);
+  assert.ok(resolveObjectURL(url));
+  assert.equal(fixture.requestedPermissions,1);
+  assert.equal(fixture.track.enabled,false);
+  fixture.context.state='suspended';
+  fixture.context.dispatchEvent(new Event('statechange'));
+  assert.equal(fixture.context.resumes,before+2);
+  session.dispose();
+  document.dispatchEvent(new Event('visibilitychange'));
+  fixture.context.dispatchEvent(new Event('statechange'));
+  assert.equal(fixture.context.resumes,before+2);
+});
+
+test('private routes the real Web Audio destination and does not unmute or reacquire capture', async t=>{
+  const fixture=browser(t), states=[], sinks=[], elementSinks=[];
+  fixture.devices.enumerateDevices=async()=>[
+    {kind:'audiooutput',deviceId:'external-speakers',label:'USB Speakers'},
+    {kind:'audiooutput',deviceId:'headset',label:'Bluetooth Headset'},
+  ];
+  window.AudioContext.prototype.setSinkId=async id=>{sinks.push(id);};
+  fixture.element.setSinkId=async id=>{elementSinks.push(id);};
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+  await session.start();
+  assert.equal(navigator.audioSession.type,'play-and-record');
+  session.setMuted(true);
+  session.setPrivateOutput(true);
+  await waitFor(()=>sinks.length===1);
+  assert.deepEqual(sinks,['headset']);
+  assert.deepEqual(elementSinks,[]);
+  assert.equal(states.at(-1).privateOutput,true);
+  assert.equal(states.at(-1).muted,true);
+  assert.equal(fixture.track.enabled,false);
+  assert.equal(navigator.audioSession.type,'playback');
+  assert.ok(fixture.context.outputGain.gain.value<1);
+  session.setPrivateOutput(false);
+  await waitFor(()=>sinks.length===2);
+  assert.deepEqual(sinks,['headset','']);
+  assert.equal(fixture.context.outputGain.gain.value,1);
+  session.setMuted(false);
+  assert.equal(navigator.audioSession.type,'play-and-record');
+  assert.equal(fixture.requestedPermissions,1);
+  session.dispose();
+  assert.equal(navigator.audioSession.type,'ambient');
+});
+
+test('when there is no headphone route, private still attenuates browser speech', async t=>{
+  const fixture=browser(t), sinks=[];
+  fixture.devices.enumerateDevices=async()=>[{kind:'audiooutput',deviceId:'speakers',label:'USB Speakers'}];
+  window.AudioContext.prototype.setSinkId=async id=>{sinks.push(id);};
+  fixture.setPlayback(()=>Response.json({fallback:'browser_speech'}));
+  const session=fixture.createSession(options(fixture));
+  await session.start();
+  session.setPrivateOutput(true);
+  manualTurn(fixture,session);
+  await waitFor(()=>fixture.speechCalls.length===1);
+  assert.deepEqual(sinks,[]);
+  assert.ok(fixture.speechCalls[0].volume>0 && fixture.speechCalls[0].volume<1);
+});
+
+test('a visible audio context still blocked after auto-resume offers a tap without reopening capture', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const fixture=browser(t), states=[];
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state)}));
+  await session.start();
+  fixture.context.state='interrupted';
+  const realResume=fixture.context.resume.bind(fixture.context);
+  fixture.context.resume=()=>new Promise(()=>{});
+  fixture.context.dispatchEvent(new Event('statechange'));
+  t.mock.timers.tick(1000);
+  assert.equal(states.at(-1).needsAudioResume,true);
+  fixture.context.resume=realResume;
+  session.allowPlayback();
+  await waitFor(()=>states.at(-1).needsAudioResume===false);
+  assert.equal(fixture.context.state,'running');
+  assert.equal(fixture.requestedPermissions,1);
+});
+
+test('speaker restoration waits for the pending headset sink change', async t=>{
+  const fixture=browser(t), sinks=[], headsetChange=defer();
+  fixture.devices.enumerateDevices=async()=>[{kind:'audiooutput',deviceId:'headset',label:'Bluetooth Headset'}];
+  window.AudioContext.prototype.setSinkId=async function(id) {
+    sinks.push(id);
+    if (id==='headset') await headsetChange.pending;
+    this.sinkId=id;
+  };
+  const session=fixture.createSession(options(fixture));
+  await session.start();
+  session.setPrivateOutput(true);
+  await waitFor(()=>sinks.length===1);
+  session.setPrivateOutput(false);
+  const whilePending=[...sinks];
+  headsetChange.resolve();
+  await waitFor(()=>sinks.length===2);
+  assert.deepEqual(whilePending,['headset']);
+  assert.deepEqual(sinks,['headset','']);
+  assert.equal(fixture.context.sinkId,'');
 });

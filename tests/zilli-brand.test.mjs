@@ -20,11 +20,12 @@ function loadComponent(path, imports = {}, context = {}) {
   return module.exports;
 }
 
-test('the header renders the wordmark beside a decorative layered Z', () => {
+test('the header renders the wordmark beside a decorative layered Z', async () => {
   const { Brand } = loadComponent('src/components/brand.tsx', { './language-provider': {} });
-  for (const label of ['ظلّي', 'Zilli']) {
+  const {translations}=await import('../src/lib/i18n/translations.ts');
+  for (const {brand:label} of [translations.ar,translations.en]) {
     const markup = renderToStaticMarkup(createElement(Brand, { label }));
-    assert.ok(markup.includes(`<span>${label}</span>`));
+    assert.ok(markup.includes('<span lang="en" dir="ltr">Zilli</span>'));
     assert.match(markup, /<svg[^>]*aria-hidden="true"/);
     const paths = [...markup.matchAll(/<path d="([^"]+)"/g)].map(([,path]) => path);
     assert.equal(paths.length, 3, 'one face and two shadow layers');
@@ -41,8 +42,8 @@ test('login hero and onboarding share the Zilli logo without replacing the compa
 
 test('the install manifest names Zilli without changing its identity or entry point', () => {
   const manifest = JSON.parse(read('public/manifest.json'));
-  assert.equal(manifest.name, 'ظلّي | Zilli');
-  assert.equal(manifest.short_name, 'ظلّي');
+  assert.equal(manifest.name, 'Zilli');
+  assert.equal(manifest.short_name, 'Zilli');
   assert.deepEqual([manifest.id, manifest.scope, manifest.start_url], ['/', '/', '/']);
   assert.deepEqual(manifest.icons.map(({ sizes, purpose }) => [sizes, purpose ?? 'any']), [
     ['192x192', 'any'], ['512x512', 'any'], ['512x512', 'maskable'],
@@ -76,8 +77,8 @@ test('page metadata uses Zilli and lets Next serve the favicon', () => {
     '@/components/language-provider': {}, '@/components/pwa-setup': {},
     '@/lib/preferences': {}, '@/lib/server-preferences': {}, './globals.css': {},
   });
-  assert.equal(metadata.title, 'ظلّي | Zilli');
-  assert.equal(metadata.appleWebApp.title, 'ظلّي');
+  assert.equal(metadata.title, 'Zilli');
+  assert.equal(metadata.appleWebApp.title, 'Zilli');
   assert.equal(metadata.manifest, '/manifest.json');
   assert.equal(metadata.icons, undefined, 'a configured icons object suppresses Next file-based icons');
 });
@@ -87,7 +88,8 @@ test('Arabic and English product copy keeps the classic avatar ID but not the ol
   assert.deepEqual(['ar', 'en'].map(lang => {
     const { brand, privateSpace, mared_classic } = translations[lang];
     return [brand, privateSpace, mared_classic];
-  }), [ ['ظلّي', 'مساحتك مع ظلّي', 'آدم'], ['Zilli', 'Your space with Zilli', 'Adam'] ]);
+  }), [ ['Zilli', 'مساحتك مع ظلّك', 'آدم'], ['Zilli', 'Your space with Zilli', 'Adam'] ]);
+  assert.doesNotMatch(Object.values(translations.ar).join('\n'),/رفيق|رفيقت/u);
 });
 
 test('passkey enrollment changes only the RP display name, not the hostname-bound RP ID', async () => {

@@ -12,6 +12,8 @@ export type GeminiLiveClientOptions = {
   stream: MediaStream;
   /** Passive shared meter. Do not route this analyser to destination. */
   analyser: AnalyserNode | null;
+  /** Playback-only gain, never shared with the mic graph. */
+  output?: AudioNode;
   token: string;
   model: string;
   onInput: (nextFull: string) => void;
@@ -62,7 +64,7 @@ export class GeminiLiveClient {
     this.options = options;
     this.token = token;
     this.resampler = createLivePcmResampler(options.context.sampleRate);
-    this.playback = createLivePlayback(options.context, options.analyser, options.onSpeaking);
+    this.playback = createLivePlayback(options.context, options.analyser, options.onSpeaking, options.output);
   }
 
   start(): Promise<void> {

@@ -5,8 +5,8 @@ self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim(
 self.addEventListener('push', (event) => {
   let english = false;
   try { english = event.data?.json()?.language === 'en'; } catch { /* use the generic Arabic default */ }
-  event.waitUntil(self.registration.showNotification(english ? 'Zilli' : 'ظلّي', {
-    body: english ? 'Open Zilli for a check-in.' : 'افتح ظلّي علشان نطمن عليك.',
+  event.waitUntil(self.registration.showNotification('Zilli', {
+    body: english ? 'Open Zilli for a check-in.' : 'افتح Zilli علشان ظلّك يطمن عليك.',
     lang: english ? 'en' : 'ar', dir: english ? 'ltr' : 'rtl',
     icon:'/icons/icon-192.png', tag:'mared-pulse',
   }));

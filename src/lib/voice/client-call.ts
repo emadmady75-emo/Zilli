@@ -1,4 +1,5 @@
 import { createVad, MAX_AUDIO_BYTES, MAX_RECORDING_MS, recorderMime, rms } from './client.ts';
+import { createCallAudioOutput, PRIVATE_VOLUME } from './call-audio.ts';
 import { isPrivateSpeech, requestCallSummary, requestLiveToken, requestLiveTurn, requestTranscription, requestVoiceAudio, requestVoiceFillers, requestVoiceReply, spokenText, VoiceClientError, type LiveCredential, type VoiceIssue, type VoiceProvider } from './client-api.ts';
 import type { Source } from '../ai/live-search.ts';
 import type { Message } from '../supabase/types.ts';
@@ -8,18 +9,20 @@ export type CallState = {
   phase: 'ready' | 'starting' | 'listening' | 'thinking' | 'speaking';
   mode: CallMode;
   muted: boolean;
+  privateOutput: boolean;
   recording: boolean;
   fillerPlaying?: boolean;
   needsPlaybackTap?: boolean;
+  needsAudioResume?: boolean;
   provider?: VoiceProvider;
   startedAt: number | null;
   issue?: VoiceIssue;
 };
 export type CallCaption = { role: Message['role']; text: string; sources?: Source[] };
-export const initialCallState: CallState = { phase: 'ready', mode: 'auto', muted: false, recording: false, startedAt: null };
+export const initialCallState: CallState = { phase: 'ready', mode: 'auto', muted: false, privateOutput: false, recording: false, startedAt: null };
 
 type LiveOptions=LiveCredential & {
-  context:AudioContext;stream:MediaStream;analyser:AnalyserNode;
+  context:AudioContext;stream:MediaStream;analyser:AnalyserNode;output:AudioNode;
   onInput:(text:string)=>void;onOutput:(text:string)=>void;onSpeaking:(active:boolean)=>void;
   onTurn:(userText:string,assistantText:string)=>void;onFailure:()=>void;
 };
@@ -47,6 +50,7 @@ const MIN_MANUAL_MS = 220;
 const PLAYBACK_LIMIT_MS = 120_000;
 const FILLER_DELAY_MS = 1_100;
 const FILLER_LIMIT_MS = 2_500;
+const AUDIO_RECOVERY_TAP_MS = 800;
 
 export class VoiceCallSession {
   private readonly options: Options;
@@ -55,6 +59,10 @@ export class VoiceCallSession {
   private closed = false;
   private completed = 0;
   private context?: AudioContext;
+  private output?: ReturnType<typeof createCallAudioOutput>;
+  private recoveryTimer?: ReturnType<typeof setTimeout>;
+  private resumeRequest?: symbol;
+  private recoverPlayer?: () => void;
   private stream?: MediaStream;
   private mic?: MediaStreamAudioSourceNode;
   private player?: MediaElementAudioSourceNode;
@@ -105,7 +113,11 @@ export class VoiceCallSession {
       }
       this.callId = crypto.randomUUID();
       this.context = new AudioEngine();
-      void this.context.resume().catch(() => {});
+      this.output = createCallAudioOutput(this.context, navigator);
+      this.output.setMicCategory(false);
+      document.addEventListener('visibilitychange', this.visibilityChanged);
+      this.context.addEventListener('statechange', this.recoverAudio);
+      this.resumeAudio(true);
       audio.setAttribute('playsinline', '');
       audio.src = SILENT_WAV;
       void audio.play().catch(() => {});
@@ -124,7 +136,7 @@ export class VoiceCallSession {
       this.playMeter = this.context.createAnalyser();
       this.playMeter.fftSize = this.pcm.length;
       this.player.connect(this.playMeter);
-      this.playMeter.connect(this.context.destination);
+      this.playMeter.connect(this.output.gain);
       this.clearPlayer();
       this.frame = requestAnimationFrame(this.measure);
       await this.startLive(this.context,input);
@@ -145,7 +157,7 @@ export class VoiceCallSession {
       const factory=this.options.liveFactory;
       let engine:LiveEngine|undefined;
       const active=()=>!!engine && this.live===engine && this.liveReady && !this.closed;
-      const config:LiveOptions={...connection,context,stream,analyser,
+      const config:LiveOptions={...connection,context,stream,analyser,output:this.output!.gain,
         onInput:text=>{
           if (!active() || this.state.muted) return;
           if (isPrivateSpeech(text)) {this.fallbackLive();this.update({issue:'private'});return;}
@@ -238,12 +250,53 @@ export class VoiceCallSession {
     this.update({ phase: 'listening', recording: false, needsPlaybackTap: false, ...changes });
   }
 
+  private visibilityChanged = () => {
+    if (document.visibilityState === 'visible') this.resumeAudio(true);
+    else {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
+  };
+
+  private recoverAudio = () => this.resumeAudio();
+
+  private resumeAudio(force = false) {
+    const context = this.context;
+    if (this.closed || !context || context.state === 'closed' || document.visibilityState !== 'visible') return;
+    if (context.state === 'running') {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+      if (this.state.needsAudioResume) this.update({ needsAudioResume: false });
+      if (!this.playbackGesture && this.options.audio.paused) this.recoverPlayer?.();
+      if (this.browserSpeaking && window.speechSynthesis?.paused) window.speechSynthesis.resume();
+      return;
+    }
+    if (this.recoveryTimer === undefined) this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      if (!this.closed && document.visibilityState === 'visible' && context.state !== 'running') this.update({ needsAudioResume: true });
+    }, AUDIO_RECOVERY_TAP_MS);
+    if (this.resumeRequest && !force) return;
+    const request = this.resumeRequest = Symbol();
+    // Safari can report "interrupted" or leave resume pending until a fresh gesture.
+    void context.resume().then(() => {
+      if (context.state === 'running') this.recoverAudio();
+    }).catch(() => {}).finally(() => {
+      if (this.resumeRequest === request) this.resumeRequest = undefined;
+    });
+  }
+
+  setPrivateOutput(quiet: boolean) {
+    if (this.closed || quiet === this.state.privateOutput) return;
+    this.update({ privateOutput: quiet });
+    void this.output?.setPrivateOutput(quiet);
+  }
+
   setMode(mode: CallMode) {
     if (this.closed || mode === this.state.mode) return;
     this.stopClip(false);
     this.vad.reset();
     this.micAfter = performance.now() + MIC_COOLDOWN_MS;
-    void this.context?.resume().catch(() => {});
+    this.resumeAudio(true);
     if (this.liveReady && this.state.recording) this.live?.finishInput();
     this.update({mode,recording:false,issue:undefined});
   }
@@ -253,9 +306,11 @@ export class VoiceCallSession {
     if (muted) this.stopClip(false);
     this.vad.reset();
     this.micAfter = performance.now() + MIC_COOLDOWN_MS;
-    if (!muted) void this.context?.resume().catch(() => {});
+    if (!muted) this.output?.setMicCategory(false);
     if (muted && this.liveReady) this.live?.finishInput();
     this.update({muted,...(this.liveReady&&muted?{recording:false}:{})});
+    if (muted) this.output?.setMicCategory(true);
+    this.resumeAudio(true);
   }
 
   manualTalk() {
@@ -274,7 +329,7 @@ export class VoiceCallSession {
     if (this.clip || this.closed || !this.stream || this.state.phase !== 'listening' || this.state.muted) return;
     let clip: Clip | undefined;
     try {
-      void this.context?.resume().catch(() => {});
+      this.resumeAudio(true);
       const mimeType = recorderMime(type => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(type));
       const recorder = new MediaRecorder(this.stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 64_000 });
       const item: Clip = { recorder, chunks: [], bytes: 0, started: performance.now(), stopping: false, send: false };
@@ -456,6 +511,7 @@ export class VoiceCallSession {
     audio.src = this.objectUrl;
     return waitForPlayback(signal, finish => {
       let active = true;
+      let pending = false;
       const playing = () => {
         this.lastReplyVoice = voice;
         this.update({ provider });
@@ -466,19 +522,22 @@ export class VoiceCallSession {
       audio.addEventListener('ended', ended);
       audio.addEventListener('error', failed);
       const attempt = (retry: boolean) => {
-        // Don't await resume: a route/suspension can leave that pending or lose the gesture.
-        void this.context?.resume().catch(() => {});
+        if (pending) return;
+        pending = true;
         void audio.play().catch(error => {
           if (!active || signal.aborted) return;
           if (!retry && error?.name === 'NotAllowedError') {
             this.playbackGesture = () => attempt(true);
             this.update({ needsPlaybackTap: true });
           } else failed();
-        });
+        }).finally(() => { pending = false; });
       };
+      this.resumeAudio();
       attempt(false);
+      this.recoverPlayer = () => { if (!audio.ended) attempt(false); };
       return () => {
         active = false;
+        this.recoverPlayer = undefined;
         this.playbackGesture = undefined;
         audio.removeEventListener('playing', playing);
         audio.removeEventListener('ended', ended);
@@ -493,6 +552,8 @@ export class VoiceCallSession {
     if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return Promise.reject(new VoiceClientError('playback'));
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = this.options.language === 'ar' ? 'ar-EG' : 'en-US';
+    // Speech synthesis has its own output path; set volume before queueing the utterance.
+    utterance.volume = this.state.privateOutput ? PRIVATE_VOLUME : 1;
     const voices = synth.getVoices().filter(voice => voice.localService);
     utterance.voice = voices.find(voice => voice.lang.toLowerCase() === utterance.lang.toLowerCase()) ??
       voices.find(voice => voice.lang.toLowerCase().split(/[-_]/)[0] === this.options.language) ?? null;
@@ -518,8 +579,10 @@ export class VoiceCallSession {
   }
 
   allowPlayback() {
+    if (this.closed) return;
     const retry = this.playbackGesture;
-    if (this.closed || !retry) return;
+    this.resumeAudio(true);
+    if (!retry) return;
     this.playbackGesture = undefined;
     this.update({ needsPlaybackTap: false });
     retry();
@@ -556,6 +619,9 @@ export class VoiceCallSession {
     if (!drain) this.lifetime.abort();
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.recoveryTimer);
+    if (this.context) document.removeEventListener('visibilitychange', this.visibilityChanged);
+    this.context?.removeEventListener('statechange', this.recoverAudio);
     this.live?.close();
     this.live=undefined;
     this.liveReady=false;
@@ -577,6 +643,7 @@ export class VoiceCallSession {
     }
     this.clearPlayer();
     for (const node of [this.mic, this.player, this.micMeter, this.playMeter, this.liveMeter]) node?.disconnect();
+    this.output?.dispose();
     void this.context?.close().catch(() => {});
   }
 }

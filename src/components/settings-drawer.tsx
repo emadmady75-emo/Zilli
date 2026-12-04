@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useId, useRef, useState, useTransition, type FormEvent } from 'react';
-import { Fingerprint, X } from 'lucide-react';
+import { Fingerprint, LockKeyhole, X } from 'lucide-react';
 import { changePin, saveCompanion, signOut, wipeMemory } from '@/app/actions';
 import { beginEnrollment, disableBiometrics, finishEnrollment } from '@/app/biometrics';
 import { normalizeDigits } from '@/lib/preferences';
@@ -17,13 +17,14 @@ import './personality-controls.css';
 const tunerLabels = {
   en:{title:'Personality tuner',motion:'Reduce companion motion',motionHint:'Pause blinking, floating and other stage animations.',
     mood:['Mood','Calm','Playful'],honesty:['Honesty','Tactful','Direct'],replyLength:['Reply length','Brief','Detailed']},
-  ar:{title:'اضبط الشخصية',motion:'قلّل حركة الرفيق',motionHint:'وقّف الرمش والتمايل وباقي المؤثرات المتحركة في واجهة الرفيق.',
+  ar:{title:'اضبط الشخصية',motion:'قلّل حركة ظلّك',motionHint:'وقّف الرمش والتمايل وباقي المؤثرات المتحركة في واجهة ظلّك.',
     mood:['المزاج','هادي','مرح'],honesty:['الصراحة','بلطف','مباشر'],replyLength:['طول الرد','مختصر','مفصّل']},
 } as const;
 
-export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, preview, onSave, onPin, onWipe, privacyFirst, providerLabel, lastModel, onPulse, onMirror }: {
+export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, preview, onSave, onPin, onWipe, privacyFirst, onLock, lockDisabled, providerLabel, lastModel, onPulse, onMirror }: {
   saved: CompanionWithPersonality; hasPin: boolean; close: () => void; preview: (c: CompanionWithPersonality) => void; onSave: (c: CompanionWithPersonality) => void;
-  onPin: (enabled: boolean) => void; biometrics: boolean; onBio: (enabled: boolean) => void; onWipe: () => void; privacyFirst: boolean; providerLabel:string|null; lastModel?:string; onPulse:(message:Message)=>void; onMirror:()=>void;
+  onPin: (enabled: boolean) => void; biometrics: boolean; onBio: (enabled: boolean) => void; onWipe: () => void; privacyFirst: boolean;
+  onLock: () => void; lockDisabled: boolean; providerLabel:string|null; lastModel?:string; onPulse:(message:Message)=>void; onMirror:()=>void;
 }) {
   const { copy,language } = useLanguage();
   const tunerCopy = tunerLabels[language];
@@ -35,7 +36,20 @@ export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, previe
   const [notice,setNotice] = useState<keyof typeof copy | null>(null);
   const [pending,start] = useTransition();
   const tuned = normalizePersonalityTuner(draft.personalityTuner);
-  useEffect(() => { drawer.current?.showModal(); if (privacyFirst) privacy.current?.scrollIntoView({block:'start'}); },[privacyFirst]);
+  useEffect(() => {
+    if (!drawer.current?.open) drawer.current?.showModal();
+    if (privacyFirst) {
+      privacy.current?.scrollIntoView({block:'start'});
+      privacy.current?.focus({preventScroll:true});
+    }
+  },[privacyFirst]);
+  function openPrivacy() {
+    if (hasPin) onLock();
+    else {
+      privacy.current?.scrollIntoView({block:'start'});
+      privacy.current?.focus({preventScroll:true});
+    }
+  }
   function update(c: CompanionWithPersonality) { setDraft(c); preview(c); }
   function save(e: FormEvent) {
     e.preventDefault();setNotice(null);
@@ -82,7 +96,9 @@ export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, previe
   }
   return <><dialog ref={drawer} className="drawer glass" aria-labelledby="settings-title" onCancel={e => { e.preventDefault();if (!pending) close(); }}>
     <header className="drawer-header"><h2 id="settings-title">{copy.settings}</h2><button className="icon" type="button" disabled={pending} aria-label={copy.close} onClick={close}><X size={19}/></button></header>
-    <section><h3>{copy.appearance}</h3><PreferencesControls/></section>
+    <section><h3>{copy.appearance}</h3><div className="drawer-quick-actions"><PreferencesControls/>
+      <button className="secondary drawer-quick-lock" type="button" onClick={openPrivacy} disabled={pending||lockDisabled}><LockKeyhole size={17} aria-hidden="true"/>{copy.lock}</button>
+    </div></section>
     <section><h3>{copy.companion}</h3><form className="fields" onSubmit={save}>
       <label>{copy.nickname}<input dir="auto" required maxLength={60} value={draft.nickname} onChange={e => update({...draft,nickname:e.target.value})}/></label>
       <UserGenderField value={draft.userGender} onChange={userGender=>update({...draft,userGender})}/>
@@ -105,7 +121,7 @@ export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, previe
       </fieldset>
       <button className="primary" disabled={pending}>{copy.save}</button>
     </form></section>
-    <section ref={privacy}><h3>{copy.privacy}</h3><p className="hint">{copy.pinHint}</p>
+    <section ref={privacy} tabIndex={-1} aria-labelledby="settings-privacy-title"><h3 id="settings-privacy-title">{copy.privacy}</h3><p className="hint">{copy.pinHint}</p>
       <form key={String(hasPin)} className="fields" onSubmit={e => {e.preventDefault();change(e.currentTarget,false);}}>
         {hasPin && <label>{copy.currentPin}<input type="password" name="current" dir="ltr" autoComplete="off" inputMode="numeric" maxLength={4}/></label>}
         <label>{copy.newPin}<input type="password" name="next" dir="ltr" autoComplete="off" inputMode="numeric" maxLength={4}/></label>
