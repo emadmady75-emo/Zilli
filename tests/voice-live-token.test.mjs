@@ -100,7 +100,7 @@ test('the real SDK sends the constrained v1beta setup without returning the API 
   const {handle,calls} = harness({mint:impl.mintGeminiLiveToken});
   await check(await handle(request({...time, userId:'foreign-user', model:'client-model', companionGender:'male',
     systemInstruction:'client-prompt', mode:'manual', realtimeInputConfig:{automaticActivityDetection:{disabled:true}},
-  })),200,{token, model:'gemini-4-live', voiceName:'Aoede', expiresAt:'2026-12-02T18:08:30.000Z'});
+  })),200,{token, model:'gemini-4-live', voiceName:'Aoede', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
   assert.equal(requests.length,1);
   const [sent] = requests;
   assert.equal(new URL(sent.url).pathname,'/v1beta/auth_tokens');
@@ -116,6 +116,7 @@ test('the real SDK sends the constrained v1beta setup without returning the API 
   assert.equal(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,'Aoede');
   assert.deepEqual(setup.inputAudioTranscription,{});
   assert.deepEqual(setup.outputAudioTranscription,{});
+  assert.deepEqual(setup.tools,[{googleSearch:{}}]);
   assert.deepEqual(setup.realtimeInputConfig,{automaticActivityDetection:{disabled:false}});
   const instruction = setup.systemInstruction.parts.map(p => p.text).join('\n');
   assert.match(instruction,/December 2, 2026 at 7:58:17 PM \(Africa\/Cairo\)/);
@@ -144,7 +145,7 @@ test('an environment model override and saved English male companion select Puck
     user_profiles:{data:{...profile, preferred_language:'en'},error:null},
     companion_settings:{data:{...companion, companion_gender:'male'},error:null},
   }});
-  await check(await handle(request()),200,{token, model:'gemini-3.8-live', voiceName:'Puck', expiresAt:'2026-12-02T18:08:30.000Z'});
+  await check(await handle(request()),200,{token, model:'gemini-3.8-live', voiceName:'Puck', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
   const {liveConnectConstraints} = calls.find(([operation]) => operation === 'mint')[2];
   assert.equal(liveConnectConstraints.model,'gemini-3.8-live');
   assert.match(liveConnectConstraints.config.systemInstruction,/talk like a close friend in English/);
@@ -164,6 +165,22 @@ test('Gemini quota rejection attempts minting only once', async (t) => {
   const {handle} = harness({mint:impl.mintGeminiLiveToken});
   await check(await handle(request()),503,{fallback:true,reason:'mint_failed'});
   assert.equal(transport.mock.callCount(),1);
+});
+
+test('native Live locks search and removes both tool and capability claim after an unsupported response',async()=>{
+  const configs=[];
+  const {handle}=harness({mint:async(_key,{liveConnectConstraints:{config}})=>{
+    configs.push(config);
+    if (configs.length===1) throw Object.assign(new Error('Google Search tool not supported'),{status:400});
+    return {name:token};
+  }});
+  const response=await handle(request());
+  assert.equal(response.status,200);
+  assert.deepEqual(configs[0].tools,[{googleSearch:{}}]);
+  assert.match(configs[0].systemInstruction,/CAPABILITY OVERRIDE/);
+  assert.equal(configs[1].tools,undefined);
+  assert.doesNotMatch(configs[1].systemInstruction,/CAPABILITY OVERRIDE/);
+  assert.equal((await response.json()).searchEnabled,false);
 });
 
 test('disconnecting a request aborts the SDK transport instead of returning stale credentials', async (t) => {

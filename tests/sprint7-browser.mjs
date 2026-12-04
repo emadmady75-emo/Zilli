@@ -3,8 +3,9 @@ import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import {createServer as httpServer} from 'node:http';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {chromium} from 'playwright';
 import {fixture} from './supabase-fixture.mjs';
 
@@ -31,16 +32,29 @@ const origin=`http://localhost:${port}`;
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(path|systemroot|windir|localappdata|userprofile|home|tmp|temp|tmpdir)$/i.test(k)));
 const scratch=process.env.LOCALAPPDATA?join(process.env.LOCALAPPDATA,'hermes','cache','scratch'):process.cwd();
 const uploads=await mkdtemp(join(scratch,'zilli-voice-uploads-'));
+const searchFixture=join(uploads,'search-fixture.mjs');
+await writeFile(searchFixture,`const real=globalThis.fetch;
+globalThis.fetch=(resource,init)=>{
+  const url=new URL(typeof resource==='string'||resource instanceof URL?resource:resource.url);
+  if(url.hostname==='generativelanguage.googleapis.com') {
+    const body=JSON.parse(init.body);
+    if (!body.tools) return Promise.resolve(new Response(null,{status:400}));
+    if(!body.tools?.[0]?.google_search || !body.systemInstruction?.parts?.[0]?.text?.startsWith('CAPABILITY OVERRIDE:'))
+      throw new Error('Expected grounded setup');
+    return Promise.resolve(Response.json({error:{code:429,status:'RESOURCE_EXHAUSTED'}},{status:429}));
+  }
+  return real(resource,init);
+};`);
 const childEnv={...env,
   MARED_LOCAL_MODE:'1',
   NEXT_PUBLIC_SUPABASE_URL:backend.url,NEXT_PUBLIC_SUPABASE_ANON_KEY:backend.apiKey,MARED_APP_URL:origin,
   MARED_LOCAL_ATTACHMENTS:'1',MARED_UPLOADS_DIR:uploads,
-  SUPABASE_SERVICE_ROLE_KEY:backend.serviceKey,AI_PROVIDER:'openai_compatible',AI_MODEL:'voice-fixture',AI_BASE_URL:`http://127.0.0.1:${fake.address().port}/v1`,AI_API_KEY:'',MEMORY_AI_PROVIDER:'local',AI_GOOGLE_SEARCH:'off',
-  GEMINI_API_KEY:'',GROQ_API_KEY:'',OPENROUTER_API_KEY:'',ELEVENLABS_API_KEY:'',
+  SUPABASE_SERVICE_ROLE_KEY:backend.serviceKey,AI_PROVIDER:'openai_compatible',AI_MODEL:'voice-fixture',AI_BASE_URL:`http://127.0.0.1:${fake.address().port}/v1`,AI_API_KEY:'',MEMORY_AI_PROVIDER:'local',AI_GOOGLE_SEARCH:'on',
+  AI_FALLBACK_ORDER:'groq,gemini', GEMINI_API_KEY:'search-fixture',GROQ_API_KEY:'',OPENROUTER_API_KEY:'',ELEVENLABS_API_KEY:'',
 };
 let browser,next,output='';
 const launch=(args)=>{
-  const child=spawn(process.execPath,['node_modules/next/dist/bin/next',...args],{env:childEnv,stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['--import',pathToFileURL(searchFixture).href,'node_modules/next/dist/bin/next',...args],{env:childEnv,stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',x=>{output+=x;});child.stderr.on('data',x=>{output+=x;});
   return child;
 };
@@ -155,6 +169,20 @@ try{
   const quotedBubble=page.locator(`article[data-message-id="${replyId}"]`);
   await quotedBubble.getByText('Earlier test fixture.',{exact:true}).waitFor();
   await quotedBubble.getByText('🔥',{exact:true}).waitFor();
-  console.log('PASS: built Zilli voice, attachment, quote context, authenticated reaction toggle and persisted quote/reaction timeline.');
+  const search='What is the gold price in Egypt today?';
+  const composer=page.locator('#message');
+  const send=page.getByRole('button',{name:'Send',exact:true});
+  await composer.fill(search);await send.click();
+  const quota=page.getByText(/Google Search reached its usage limit/);
+  await quota.waitFor();
+  await page.getByRole('button',{name:'Try again',exact:true}).click();
+  await quota.waitFor();
+  assert.equal((await backend.db.query('select id from public.messages where content=$1',[search])).rows.length,1);
+  await composer.fill('Hello, how are you?');await send.click();
+  await quota.waitFor({state:'hidden'});
+  await page.getByText('Hello, how are you?',{exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('.stage')?.dataset.phase==='idle');
+  assert.equal((await backend.db.query("select role from public.messages order by created_at desc,id desc limit 1")).rows[0].role,'assistant');
+  console.log('PASS: built Zilli voice, quote, reactions, search quota UI, deduplicated Retry and a successful follow-up.');
 }catch(error){console.error(output);throw error;}
 finally{await browser?.close();next?.kill();fake.closeAllConnections();await new Promise(r=>fake.close(r));await backend.close();await rm(uploads,{recursive:true,force:true});}

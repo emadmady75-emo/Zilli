@@ -146,11 +146,13 @@ export class VoiceCallSession {
     }
   }
 
-  private async startLive(context:AudioContext,stream:MediaStream) {
+  private async startLive(context:AudioContext,stream:MediaStream,withoutSearch=false) {
+    let searchEnabled=false;
     try {
       this.syncMic();
-      const connection=await requestLiveToken(this.lifetime.signal);
+      const connection=await requestLiveToken(this.lifetime.signal,withoutSearch);
       if (!connection || this.closed) return;
+      searchEnabled=connection.searchEnabled===true;
       // Never use playMeter here: its output goes to speakers, and Live also taps the microphone.
       const analyser=this.liveMeter=context.createAnalyser();
       analyser.fftSize=this.pcm.length;
@@ -166,7 +168,7 @@ export class VoiceCallSession {
         onOutput:text=>{if (active()) this.options.onCaption({role:'assistant',text});},
         onSpeaking:speaking=>{if (active()) this.update({phase:speaking?'speaking':'listening',recording:false});},
         onTurn:(userText,assistantText)=>{if (active()) this.saveLiveTurn(userText,assistantText);},
-        onFailure:()=>{if (engine && this.live===engine) this.fallbackLive();},
+        onFailure:()=>{if (engine && this.live===engine && this.liveReady) this.fallbackLive();},
       };
       engine=factory?await factory(config):await this.createBrowserLive(config);
       if (this.closed) {engine.close();return;}
@@ -175,7 +177,14 @@ export class VoiceCallSession {
       if (this.closed || this.live!==engine) return;
       this.liveReady=true;
       this.listen({provider:'gemini_live',startedAt:performance.now()});
-    } catch {if (!this.closed && this.live) this.fallbackLive();}
+    } catch {
+      if (this.closed) return;
+      this.live?.close();
+      this.live=undefined;
+      this.liveMeter?.disconnect();
+      this.liveMeter=undefined;
+      if (searchEnabled && !withoutSearch) await this.startLive(context,stream,true);
+    }
   }
 
   private async createBrowserLive(config:LiveOptions):Promise<LiveEngine> {

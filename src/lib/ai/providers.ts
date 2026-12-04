@@ -15,9 +15,13 @@ const geminiOrigin=new URL(geminiBase).origin;
 const inlineMimeTypes=new Set(['image/png','image/jpeg','image/webp','application/pdf']);
 const groqBase='https://api.groq.com/openai/v1', routerBase='https://openrouter.ai/api/v1';
 export class ProviderError extends Error {
-  readonly code:'rate_limited'|'provider_auth'|'provider_failed'|'vision_unavailable';
+  readonly code:'rate_limited'|'provider_auth'|'provider_failed'|'vision_unavailable'|'search_quota'|'search_unavailable';
   readonly retryable:boolean;
-  constructor(code:ProviderError['code'], retryable=false) { super(code);this.code=code;this.retryable=retryable; }
+  readonly upstreamStatus?:number;
+  readonly upstreamCode?:string;
+  constructor(code:ProviderError['code'], retryable=false, upstreamStatus?:number, upstreamCode?:string) {
+    super(code);this.code=code;this.retryable=retryable;this.upstreamStatus=upstreamStatus;this.upstreamCode=upstreamCode;
+  }
 }
 
 function isBase64(data:unknown):data is string {
@@ -46,9 +50,10 @@ function acceptsInlineData(config:Config) {
   return config.provider==='gemini' && config.base.origin===geminiOrigin && !!config.apiKey.trim();
 }
 
-function statusError(status:number) {
+function statusError(status:number,code?:unknown) {
   return new ProviderError(status===429?'rate_limited':[401,403].includes(status)?'provider_auth':'provider_failed',
-    [408,425,429].includes(status) || (status>=500 && status<=599));
+    [408,425,429].includes(status) || (status>=500 && status<=599),status,
+    typeof code==='string'&&/^[A-Z_]{3,45}$/.test(code)?code:status===429?'RESOURCE_EXHAUSTED':undefined);
 }
 export function providerConfig(env: Env): {status:'ok';config:Config}|ConfigFailure {
   const provider=env.AI_PROVIDER?.trim() || 'gemini';
@@ -173,7 +178,7 @@ async function* streamProvider(config:Config, system:string, turns:Turn[], signa
     signal.throwIfAborted();
     if (raw==='[DONE]') {complete=true;break;}
     const event=JSON.parse(raw);
-    if (event.error) throw statusError(event.error.code);
+    if (event.error) throw statusError(event.error.code,event.error.status);
     if (event.promptFeedback?.blockReason) throw new ProviderError('provider_failed');
     if (gemini) {
       const candidate=event.candidates?.[0];
@@ -210,17 +215,22 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
   options:WaterfallOptions={}):AsyncGenerator<WaterfallEvent> {
   signal.throwIfAborted();
   const inlineData=currentInlineData(turns), vision=inlineData.length>0;
-  const candidates=vision?configs.filter(acceptsInlineData):configs;
+  const search=!vision&&options.live===true&&options.grounding===true;
+  const searchConfigs=search?configs.filter(acceptsInlineData):[];
+  const candidates=vision?configs.filter(acceptsInlineData):searchConfigs.length
+    ?[...searchConfigs,...configs.filter(config=>!acceptsInlineData(config))]:configs;
   if (vision && !candidates.length) throw new ProviderError('vision_unavailable');
   const deadline=new AbortController();
   const limit=setTimeout(()=>deadline.abort(new ProviderError('provider_failed')),48_000);
   const overall=AbortSignal.any([signal,deadline.signal]);
   let lastError=new ProviderError('provider_failed');
+  let searchQuota=false;
   const retried=new Set<string>();
   try {
     for (const [index,config] of candidates.entries()) {
       const upstream=`${config.provider}:${config.base.origin}`;
-      const grounded=!vision && options.live===true && options.grounding===true && config.provider==='gemini';
+      const grounded=search&&acceptsInlineData(config);
+      if (!grounded&&searchQuota) throw new ProviderError('search_quota',true);
       const prompt=options.live===true?`${system}\n\n${ungroundedLive}`:system;
       while (true) {
         overall.throwIfAborted();
@@ -237,7 +247,7 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
             if (event.type==='reaction') {reaction=event;continue;}
             if (grounding) {
               buffered+=event.text;
-              if (buffered.length>16_000) throw new ProviderError('provider_failed');
+              if (buffered.length>4_000) throw new ProviderError('search_unavailable');
               continue;
             }
             if (!visible) {
@@ -258,7 +268,7 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
             attemptSignal.throwIfAborted();
             yield {type:'sources',sources:[...grounding.sources.values()],...(grounding.suggestions.length?{suggestions:grounding.suggestions}:{})};
           }
-          if (!visible) throw new ProviderError('provider_failed');
+          if (!visible) throw new ProviderError(grounded?'search_unavailable':'provider_failed');
           if (reaction) yield reaction;
           if (options.reportModel) yield {type:'model',model:config.model,provider:config.provider==='gemini'?'Gemini':config.loopback?'Local':config.base.hostname==='api.groq.com'?'Groq':config.base.hostname==='openrouter.ai'?'OpenRouter':'OpenAI-compatible'};
           return;
@@ -266,6 +276,12 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
           overall.throwIfAborted();
           const cause=attempt.signal.aborted?attempt.signal.reason:error;
           lastError=cause instanceof ProviderError?cause:new ProviderError('provider_failed',cause instanceof TypeError);
+          if (grounded) {
+            searchQuota ||= lastError.code==='rate_limited';
+            console.warn('[zilli.search]',{model:config.model,httpStatus:lastError.upstreamStatus,
+              code:lastError.upstreamCode??lastError.code,timeout:attempt.signal.aborted});
+            if (lastError.code==='rate_limited') break; // A fresh model, not an instant repeat on the same quota.
+          }
           if (visible) {
             if (!options.recoverAfterOutput || !lastError.retryable || index===candidates.length-1) throw lastError;
             // Replacement, not concatenation: the client discards the old paced buffer.
@@ -281,6 +297,8 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
         }
       }
     }
+    if (searchQuota) throw new ProviderError('search_quota',true);
+    if (searchConfigs.length) throw new ProviderError('search_unavailable',true);
     throw lastError;
   } catch (error) {
     signal.throwIfAborted();

@@ -280,6 +280,30 @@ test('grounded-only waterfall fails closed on missing or incomplete evidence', a
   }
 });
 
+test('grounded quota exhaustion tries each Gemini model once and returns a dedicated retryable error', async () => {
+  const calls=[];
+  const send=async (url,req)=>{
+    calls.push(url.pathname);
+    assert.deepEqual(JSON.parse(req.body).tools,[{google_search:{}}]);
+    return Response.json({error:{status:'RESOURCE_EXHAUSTED',message:'private details'}},{status:429});
+  };
+  await assert.rejects(read(request(chatConfigs({GEMINI_API_KEY:'fixture'}),send,{live:true,grounding:true})),
+    error=>error.code==='search_quota'&&error.retryable);
+  assert.deepEqual(calls,['/v1beta/models/gemini-2.5-flash:streamGenerateContent','/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent']);
+});
+
+test('a grounded 429 still lets the secondary model verify with search enabled', async () => {
+  const models=[];
+  const events=await read(request(chatConfigs({GEMINI_API_KEY:'fixture'}),async(url,req)=>{
+    models.push(url.pathname);
+    assert.deepEqual(JSON.parse(req.body).tools,[{google_search:{}}]);
+    if (models.length===1) return new Response(null,{status:429});
+    return sse(gemini('Verified',{finishReason:'STOP',groundingMetadata:{groundingChunks:[{web:{title:'Evidence',uri:'https://example.org/result'}}]}}));
+  },{live:true,grounding:true,reportModel:true}));
+  assert.equal(models.length,2);
+  assert.equal(events.at(-1).model,'gemini-3.1-flash-lite');
+});
+
 test('Gemini memory budget stays low with no search or thought text', async () => {
   const {configs:[config]}=ai.memoryConfigs({AI_API_KEY:'gemini-fixture',GEMINI_MEMORY_MODEL:'gemini-2.5-flash-lite'});
   const result=await read(ai.streamReply(config,'memory',turns,signal(),async (_url,req)=>{

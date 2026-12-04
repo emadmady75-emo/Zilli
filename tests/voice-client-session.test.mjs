@@ -15,7 +15,8 @@ function browser(t, live = false) {
   t.mock.method(globalThis,'fetch',async (path,options)=>{
     fetchPaths.push({path,options});
     if (path==='/api/voice/live-token') return Response.json(live
-      ? {token:'auth_tokens/fixture',model:'gemini-4-live',voiceName:'Aoede',expiresAt:new Date(Date.now()+60_000).toISOString()}
+      ? {token:'auth_tokens/fixture',model:'gemini-4-live',voiceName:'Aoede',expiresAt:new Date(Date.now()+60_000).toISOString(),
+        searchEnabled:!JSON.parse(options.body).withoutSearch}
       : {fallback:true,reason:'disabled'});
     if (path==='/api/voice/live-turn') {
       const {turnId,userText,assistantText}=JSON.parse(options.body);
@@ -191,6 +192,22 @@ test('Live turns and silent mid-call fallback keep the same microphone, call ID,
   assert.equal(new Set(callIds).size,1);
   assert.equal(callIds.length,3);
   assert.ok(mic.includes(true));
+});
+
+test('failed Live setup with search retries once without search on the same mic', async t=>{
+  const fixture=browser(t,true), states=[];
+  let attempts=0;
+  const session=fixture.createSession(options(fixture,{onState:x=>states.push(x),liveFactory:config=>{
+    const index=++attempts;
+    return {start:async()=>{if(index===1){config.onFailure();throw new Error('Live setup refused');}},
+      setMic:()=>{},interrupt:()=>{},close:()=>{},finishInput:()=>{}};
+  }}));
+  await session.start();
+  assert.equal(attempts,2);
+  assert.equal(fixture.requestedPermissions,1);
+  assert.equal(states.at(-1).provider,'gemini_live');
+  assert.deepEqual(fixture.fetchPaths.filter(x=>x.path==='/api/voice/live-token').map(x=>JSON.parse(x.options.body).withoutSearch),[undefined,true]);
+  session.dispose();
 });
 
 test('browser-speech fallback uses the selected locale and interrupt cancels its utterance', async t=>{

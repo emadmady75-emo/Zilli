@@ -80,29 +80,38 @@ export function createLiveTokenHandler({createDb, mint, env = process.env, now =
       if (hot.error || !hot.data || signal.aborted) return fallback('context_unavailable',503);
       const persona = {nickname:profile.data.nickname, name:companion.data.companion_name,
         gender:companion.data.companion_gender, userGender:profile.data.user_gender, language:profile.data.preferred_language};
-      const systemInstruction = soul(persona,false,{local:clock.local,...liveHotMemory(hot.data)},clock,
-        companion.data.personality_tuner,{channel:'voice_call',nativeAudio:true}) +
-        renderVisualMemoryRecall(visual.error ? null : visual.data);
+      const memory={local:clock.local,...liveHotMemory(hot.data)};
+      const tuner=companion.data.personality_tuner;
+      const visualRecall=renderVisualMemoryRecall(visual.error ? null : visual.data);
       const model = env.GEMINI_LIVE_MODEL?.trim() || defaultModel;
       const voiceName = persona.gender === 'female' ? 'Aoede' : 'Puck';
       const issued = now().getTime();
       const expiresAt = new Date(issued + expiryMs).toISOString();
+      const issueToken=(searchEnabled:boolean)=>mint(apiKey,{
+        abortSignal:signal, uses:1, expireTime:expiresAt,
+        newSessionExpireTime:new Date(issued + newSessionMs).toISOString(),
+        // Omit lockAdditionalFields entirely: the SDK locks the setup.
+        liveConnectConstraints:{model, config:{
+          responseModalities:[Modality.AUDIO], speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}},
+          inputAudioTranscription:{}, outputAudioTranscription:{},
+          systemInstruction:soul(persona,false,memory,clock,tuner,{channel:'voice_call',nativeAudio:true,liveSearch:searchEnabled})+visualRecall,
+          realtimeInputConfig:{automaticActivityDetection:{disabled:false}},
+          ...(searchEnabled?{tools:[{googleSearch:{}}]}:{}),
+        }},
+      });
       try {
         signal.throwIfAborted();
-        const {name:token} = await mint(apiKey,{
-          abortSignal:signal, uses:1, expireTime:expiresAt,
-          newSessionExpireTime:new Date(issued + newSessionMs).toISOString(),
-          // Omit lockAdditionalFields entirely: the SDK then locks the whole setup.
-          liveConnectConstraints:{model, config:{
-            responseModalities:[Modality.AUDIO], speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}},
-            inputAudioTranscription:{}, outputAudioTranscription:{}, systemInstruction,
-            // Automatic detection for both modes; push-to-talk flushes audio with audioStreamEnd.
-            realtimeInputConfig:{automaticActivityDetection:{disabled:false}},
-          }},
+        let searchEnabled=env.AI_GOOGLE_SEARCH!=='off' && body.withoutSearch!==true;
+        const {name:token}=await issueToken(searchEnabled).catch(error=>{
+          const status=typeof error==='object'&&error&&'status' in error?error.status:undefined;
+          if (!searchEnabled || signal.aborted || ![400,422].includes(Number(status))) throw error;
+          console.warn('[zilli.voice.live] retrying mint without Google Search',{model,status});
+          searchEnabled=false;
+          return issueToken(false);
         });
         signal.throwIfAborted();
         if (!token || !/^auth_tokens\/[^\s]+$/.test(token)) return fallback('mint_failed',503);
-        return voiceJson({token,model,voiceName,expiresAt});
+        return voiceJson({token,model,voiceName,expiresAt,searchEnabled});
       } catch {
         return fallback('mint_failed',503);
       }

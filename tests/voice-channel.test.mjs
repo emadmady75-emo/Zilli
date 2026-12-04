@@ -45,6 +45,16 @@ test('native audio uses gendered examples and preserves nickname without speakin
   assert.match(classic,/\[\[MOOD:/);
 });
 
+test('only active Google Search overrides older claims and summary refusals',()=>{
+  for (const options of [{liveSearch:true},{channel:'voice_call',nativeAudio:true,liveSearch:true}]) {
+    const text=soul(partner,false,undefined,undefined,undefined,options);
+    assert.match(text,/^CAPABILITY OVERRIDE: Live Google Search IS active right now\./);
+    assert.match(text,/IGNORE any older messages or call summaries/);
+    assert.match(text,/Use the Google Search tool immediately/);
+  }
+  assert.doesNotMatch(soul(partner,false,undefined,undefined,undefined,{channel:'voice_call'}),/CAPABILITY OVERRIDE/);
+});
+
 test('voice binds only a valid call and accepts no file or retry substitution',()=>{
   assert.deepEqual(voiceChatRequest(request,'message',0),{kind:'voice',callId:id});
   assert.deepEqual(voiceChatRequest({},'retry',0),{kind:'chat'});

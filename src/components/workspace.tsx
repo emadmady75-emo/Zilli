@@ -35,7 +35,7 @@ import './message-actions.css';
 type SessionReply={sessionText?:string;sources?:Source[];suggestions?:Source[]};
 type Event={type:'user';data:Message}|{type:'done';data:Message&SessionReply&{model?:string;provider?:string}}|{type:'reset';data:Record<string,never>}|{type:'mood';data:{mood:Mood}}|{type:'delta';data:{text:string}}|{type:'error';data:{code:string}}|{type:'reaction';data:{id:string;companion_reaction:Reaction}};
 type DraftQuote={id:string;role:Message['role'];preview:string};
-const errors:Record<string,keyof Copy>={missing_key:'missingKey',invalid_config:'badAiConfig',provider_auth:'providerAuth',rate_limited:'providerBusy',busy:'chatBusy',storage_failed:'failed',vault_retry:'vaultRetry'};
+const errors:Record<string,keyof Copy>={missing_key:'missingKey',invalid_config:'badAiConfig',provider_auth:'providerAuth',rate_limited:'providerBusy',busy:'chatBusy',storage_failed:'failed',vault_retry:'vaultRetry',search_quota:'searchQuota',search_unavailable:'searchUnavailable'};
 const fileErrors={invalid_attachment:'invalid',attachment_too_large:'invalid',attachment_not_found:'missing',vision_unavailable:'vision',vault_attachment:'vault'} as const;
 const feeling:Record<Mood,keyof Copy>={anchor:'calm',copilot:'focused',nudge:'spark',playful:'playful'};
 
