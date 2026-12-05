@@ -1,0 +1,5 @@
+.voice-casting { display:grid; gap:6px; }
+.voice-casting-option { display:flex; align-items:center; gap:8px; }
+.voice-casting-option > label { display:flex; flex:1; align-items:center; gap:9px; min-block-size:44px; cursor:pointer; }
+.voice-casting-option input[type=radio] { inline-size:18px; block-size:18px; min-height:0; padding:0; accent-color:var(--accent); flex:none; }
+.voice-casting-status:empty { position:absolute; }

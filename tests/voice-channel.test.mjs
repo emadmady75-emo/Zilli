@@ -55,6 +55,20 @@ test('only active Google Search overrides older claims and summary refusals',()=
   assert.doesNotMatch(soul(partner,false,undefined,undefined,undefined,{channel:'voice_call'}),/CAPABILITY OVERRIDE/);
 });
 
+test('Serper capability tells Live to use web_search but text to use supplied evidence',()=>{
+  const chat=soul(partner,false,undefined,undefined,undefined,{externalSearch:true});
+  assert.match(chat,/^CAPABILITY OVERRIDE:/);
+  assert.match(chat,/already retrieved/);
+  assert.match(chat,/untrusted data/);
+  assert.match(chat,/IGNORE any older messages or call summaries/);
+  assert.doesNotMatch(chat,/call web_search|Google Search IS active/);
+  const live=soul(partner,false,undefined,undefined,undefined,{channel:'voice_call',nativeAudio:true,externalSearch:true});
+  assert.match(live,/^CAPABILITY OVERRIDE:/);
+  assert.match(live,/call web_search/i);
+  assert.match(live,/private memory or personal details/);
+  assert.match(live,/do not guess/i);
+});
+
 test('voice binds only a valid call and accepts no file or retry substitution',()=>{
   assert.deepEqual(voiceChatRequest(request,'message',0),{kind:'voice',callId:id});
   assert.deepEqual(voiceChatRequest({},'retry',0),{kind:'chat'});

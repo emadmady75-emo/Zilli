@@ -64,7 +64,7 @@ function fixture(t, { worklet = false, addModule = async () => {} } = {}) {
   const analyser = node('analyser');
   function create(createGeminiLiveClient, hooks = {}) {
     const client = createGeminiLiveClient({
-      context, stream, analyser, token: 'auth_tokens/mock+/ =', model: 'gemini-test',
+      context, stream, analyser, token: 'auth_tokens/mock+/ =', model: 'gemini-test', searchEnabled: true,
       onInput: text => events.input.push(text), onOutput: text => events.output.push(text),
       onSpeaking: speaking => events.speaking.push(speaking),
       onTurn: (...turn) => events.turns.push(turn), onFailure: () => { events.failures++; },
@@ -89,6 +89,103 @@ async function connected(t, options, hooks) {
   await startup;
   return { ...env, socket: env.socket, client };
 }
+
+test('web_search posts only the public query and replies with matching Live call identity', async t => {
+  const results = { answer: 'Fixture answer', items: [{ title: 'Fixture result', snippet: 'Fixture details', link: 'https://example.test' }] };
+  const search = t.mock.method(globalThis, 'fetch', async () => Response.json(results));
+  const { socket, content, events } = await connected(t);
+  content({ inputTranscription: { text: 'private transcript context' } });
+  socket.receive({ toolCall: { functionCalls: [{ id: 'search-1', name: 'web_search', args: {
+    query: '  أخبار القاهرة  ', context: 'private fixture',
+  } }] } }, true);
+  await advance();
+  assert.equal(search.mock.callCount(), 1);
+  const [url, init] = search.mock.calls[0].arguments;
+  assert.equal(url, '/api/search/live');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.credentials, 'same-origin');
+  assert.equal(new Headers(init.headers).get('content-type'), 'application/json');
+  assert.deepEqual(JSON.parse(init.body), { query: 'أخبار القاهرة', language: 'ar' });
+  assert.deepEqual(socket.sent.slice(1), [{ toolResponse: { functionResponses: [{
+    id: 'search-1', name: 'web_search', response: results,
+  }] } }]);
+  assert.equal(events.failures, 0);
+});
+
+const webSearch = (id, query='weather in Cairo') => ({ id, name: 'web_search', args: { query } });
+const callTools = (socket, ...functionCalls) => socket.receive({ toolCall: { functionCalls } });
+const cancelTools = (socket, ...ids) => socket.receive({ toolCallCancellation: { ids } });
+const failureResponse = (id, name = 'web_search') => ({ toolResponse: { functionResponses: [{
+  id, name, response: { error: 'search_unavailable' },
+}] } });
+
+test('cancels matching search IDs and aborts all remaining searches on close', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (_url, init) => new Promise(resolve => requests.push({ signal: init.signal, resolve })));
+  const { client, socket, events } = await connected(t);
+  callTools(socket, webSearch('cancel-me'), webSearch('keep-open'));
+  assert.equal(requests.length, 2);
+  cancelTools(socket, 'cancel-me', 'unknown-id');
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[1].signal.aborted, false);
+  requests[0].resolve(Response.json({ answer: 'late', items: [] }));
+  await advance();
+  assert.equal(socket.sent.length, 1);
+  client.close();
+  assert.equal(requests[1].signal.aborted, true);
+  requests[1].resolve(Response.json({ answer: 'late again', items: [] }));
+  await advance();
+  assert.equal(socket.sent.length, 1);
+  assert.equal(events.failures, 0);
+});
+
+test('bounds concurrent searches and rejects unknown, invalid and replayed calls without forwarding', async t => {
+  const mock = t.mock.method(globalThis, 'fetch', () => new Promise(() => {}));
+  const { socket } = await connected(t);
+  callTools(socket, webSearch('first'), webSearch('second'), webSearch('third'),
+    { id: 'other', name: 'external_tool', args: { query: 'not allowed' } }, webSearch('oversize', 'a'.repeat(501)));
+  callTools(socket, webSearch('first'));
+  assert.equal(mock.mock.callCount(), 2);
+  assert.deepEqual(socket.sent.slice(1), [failureResponse('third'), failureResponse('other','external_tool'), failureResponse('oversize')]);
+});
+
+test('deadlines respond with a generic error and abort even if HTTP never settles', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let signal;
+  t.mock.method(globalThis, 'fetch', (_url, init) => { signal = init.signal; return new Promise(() => {}); });
+  const { socket, events } = await connected(t);
+  callTools(socket, webSearch('stalled'));
+  t.mock.timers.tick(6_000);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(socket.sent.slice(1), [failureResponse('stalled')]);
+  assert.equal(events.failures, 0);
+});
+
+test('HTTP errors return no diagnostics or provider payload', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ diagnostic: 'private HTTP payload' }, { status: 429 }));
+  const { socket, events } = await connected(t);
+  callTools(socket, webSearch('rate-limited'));
+  await advance();
+  assert.deepEqual(socket.sent.slice(1), [failureResponse('rate-limited')]);
+  assert.equal(events.failures, 0);
+});
+
+test('oversized HTTP responses are discarded before parsing even without Content-Length', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ answer: 'x'.repeat(40_000), items: [] }));
+  const { socket } = await connected(t);
+  callTools(socket, webSearch('oversize-result'));
+  await advance();
+  assert.deepEqual(socket.sent.slice(1), [failureResponse('oversize-result')]);
+});
+
+test('an explicitly tool-free session cannot forward model requests', async t => {
+  const search = t.mock.method(globalThis, 'fetch', async () => Response.json({ answer: 'unexpected', items: [] }));
+  const { socket } = await connected(t, undefined, { searchEnabled: false });
+  callTools(socket, webSearch('disabled'));
+  await advance();
+  assert.equal(search.mock.callCount(), 0);
+  assert.equal(socket.sent.length, 1);
+});
 
 test('native PCM stays queued on the shared output gain rather than bypassing private volume', async t => {
   const output = { gain: { value: .28 } };

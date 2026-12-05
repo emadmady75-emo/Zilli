@@ -3,11 +3,14 @@ import { geminiSpeech, resolveGeminiTtsModel } from './gemini-tts.ts';
 import { guardVoicePost, isVoiceLanguage, mediaType, readVoiceBody, voiceHeaders, voiceIssue } from './request.ts';
 import type { VoiceEnvironment, VoiceFetcher, VoiceLanguage, VoiceOwner } from './request.ts';
 import { sanitizeSpeechText } from './speech-text.ts';
+import { findVoicePreset, maxVoicePreviewBytes, resolveVoicePreset, type VoicePreset } from './voices.ts';
 
 export { sanitizeSpeechText } from './speech-text.ts';
 
 type Gender = 'male' | 'female';
 type Speech = { text: string; language: VoiceLanguage; companionGender: Gender };
+type SpeechInput = Partial<Speech> & {purpose?: unknown; voicePreset?: unknown};
+type ReadVoiceSettings = (ownerId: string, signal: AbortSignal) => Promise<{companion_gender: Gender; voice_preset: string | null} | null>;
 type EdgeVoice = (typeof edgeVoices)[VoiceLanguage][Gender];
 type Audio = Uint8Array<ArrayBuffer>;
 export type EdgeRenderer = (input: {text: string; voice: EdgeVoice}, signal: AbortSignal) => Promise<Audio>;
@@ -24,6 +27,8 @@ const maxAudioBytes = 4 * 1024 * 1024;
 const totalBudgetMs = 13_000;
 const elevenBudgetMs = 2_500;
 const geminiBudgetMs = 8_500;
+const listenGeminiBudgetMs = 8_000;
+const settingsBudgetMs = 1_500;
 const edgePrimaryBudgetMs = 5_000;
 const fallbackReserveMs = 2_000;
 type ServerProvider = 'elevenlabs' | 'gemini_tts' | 'edge_tts';
@@ -31,6 +36,8 @@ const providerHeaders = (provider: ServerProvider | 'browser_fallback') => ({
   ...voiceHeaders, 'X-Zilli-TTS-Provider':provider,
 });
 const fallback = () => Response.json({fallback:'browser_speech'}, {headers:providerHeaders('browser_fallback')});
+const previewText = {ar:'أهلاً، ده صوتي. إيه رأيك؟', en:'Hi, this is my voice. What do you think?'};
+const isGender = (value: unknown): value is Gender => value === 'male' || value === 'female';
 
 function speechConfig(env: VoiceEnvironment) {
   const elevenKey = env.ELEVENLABS_API_KEY?.trim();
@@ -78,7 +85,7 @@ function deadline(parent: AbortSignal, endsAt: number) {
   return {signal:AbortSignal.any([parent, controller.signal]), clear:() => clearTimeout(timer)};
 }
 
-export async function attemptBefore(parent: AbortSignal, endsAt: number, run: (signal: AbortSignal) => Promise<Audio>) {
+export async function attemptBefore<T>(parent: AbortSignal, endsAt: number, run: (signal: AbortSignal) => Promise<T>) {
   if (performance.now() >= endsAt) throw speechTimeout();
   const attempt = deadline(parent, endsAt);
   try {
@@ -168,16 +175,16 @@ async function elevenSpeech(input: Speech, key: string, env: VoiceEnvironment, f
   return collectAudio(readAudioStream(response.body));
 }
 
-export function createSpeakHandler({owner, env = process.env, edge = createEdgeRenderer(), fetcher = fetch, timeoutMs = totalBudgetMs}: {
-  owner: VoiceOwner; env?: VoiceEnvironment; edge?: EdgeRenderer; fetcher?: VoiceFetcher; timeoutMs?: number;
+export function createSpeakHandler({owner, readSettings, env = process.env, edge = createEdgeRenderer(), fetcher = fetch, timeoutMs = totalBudgetMs}: {
+  owner: VoiceOwner; readSettings?: ReadVoiceSettings; env?: VoiceEnvironment; edge?: EdgeRenderer; fetcher?: VoiceFetcher; timeoutMs?: number;
 }) {
   const audioResponse = (audio: Audio, provider: ServerProvider, voice: EdgeVoice) => new Response(audio, {
     headers:{...providerHeaders(provider), 'Content-Type':provider === 'gemini_tts' ? 'audio/wav' : 'audio/mpeg',
       ...(provider === 'edge_tts' ? {'X-Zilli-TTS-Voice':voice} : {})},
   });
-  return guardVoicePost(owner, env, async request => {
+  return guardVoicePost(owner, env, async (request, ownerId) => {
     if (mediaType(request.headers.get('content-type')) !== 'application/json') return voiceIssue('invalid', 415);
-    let input: Partial<Speech> | null;
+    let input: SpeechInput | null;
     try {
       const body = await readVoiceBody(request, 64 * 1024);
       if (!body) return voiceIssue('invalid', 413);
@@ -185,36 +192,58 @@ export function createSpeakHandler({owner, env = process.env, edge = createEdgeR
     } catch {
       return voiceIssue('invalid', 400);
     }
-    if (!input || typeof input.text !== 'string' || !input.text.trim() || [...input.text].length > 4000
-        || !isVoiceLanguage(input.language) || (input.companionGender !== 'male' && input.companionGender !== 'female')) {
+    if (!input || typeof input !== 'object' || !isVoiceLanguage(input.language) || !isGender(input.companionGender)
+        || (input.purpose !== undefined && input.purpose !== 'listen' && input.purpose !== 'preview')) {
       return voiceIssue('invalid', 400);
     }
-    const {language, companionGender} = input;
-    const text = sanitizeSpeechText(input.text);
-    if (!/[\p{L}\p{N}]/u.test(text)) return new Response(null, {status:204, headers:voiceHeaders});
-    const {providers, elevenKey, geminiKey, geminiModel} = speechConfig(env);
+    const {language,purpose} = input;
+    let companionGender = input.companionGender;
+    let text: string;
+    let preset: VoicePreset | undefined;
     // All attempts share one deadline and preceding providers leave a reserve for their fallback.
     const endsAt = performance.now() + timeoutMs;
     const scaled = (ms: number) => Math.min(ms, ms * timeoutMs / totalBudgetMs);
-    const speech = {text, language, companionGender};
+    if (purpose === 'preview') {
+      if (Object.hasOwn(input,'text') || !(preset = findVoicePreset(companionGender,input.voicePreset))) return voiceIssue('invalid',400);
+      text = previewText[language];
+    } else {
+      if (typeof input.text !== 'string' || !input.text.trim() || [...input.text].length > 4000) return voiceIssue('invalid',400);
+      text = sanitizeSpeechText(input.text);
+      if (!/[\p{L}\p{N}]/u.test(text)) return new Response(null, {status:204, headers:voiceHeaders});
+      if (purpose === 'listen') {
+        if (!readSettings) return voiceIssue('unavailable',503);
+        const settings = await attemptBefore(request.signal, performance.now() + scaled(settingsBudgetMs), signal => readSettings(ownerId,signal));
+        if (!isGender(settings?.companion_gender)) return voiceIssue('unavailable',503);
+        companionGender = settings.companion_gender;
+        preset = resolveVoicePreset(companionGender,settings.voice_preset);
+      }
+    }
+    const {providers:classicProviders, elevenKey, geminiKey, geminiModel} = speechConfig(env);
+    const geminiProviders: ServerProvider[] = geminiKey && geminiModel ? ['gemini_tts'] : [];
+    // Only the selected voice is a valid preview. Listen may use a different engine;
+    // classic call traffic keeps its existing ordered provider selection.
+    const providers = purpose === 'preview' ? geminiProviders
+      : purpose === 'listen' ? [...geminiProviders,'edge_tts' as const] : classicProviders;
+    const speech = {text, language, companionGender, preset};
     const voice = edgeVoices[language][companionGender];
+    const audioLimit = purpose === 'preview' ? maxVoicePreviewBytes : maxAudioBytes;
     for (const [index, provider] of providers.entries()) {
       if (request.signal.aborted) break;
       const hasFallback = index < providers.length - 1;
       const budget = provider === 'elevenlabs' ? elevenBudgetMs
-        : provider === 'gemini_tts' ? geminiBudgetMs : hasFallback ? edgePrimaryBudgetMs : totalBudgetMs;
+        : provider === 'gemini_tts' ? (purpose ? listenGeminiBudgetMs : geminiBudgetMs) : hasFallback ? edgePrimaryBudgetMs : totalBudgetMs;
       const deadlineAt = Math.min(endsAt - (hasFallback ? scaled(fallbackReserveMs) : 0), performance.now() + scaled(budget));
       try {
         const audio = await attemptBefore(request.signal, deadlineAt, signal => {
           if (provider === 'elevenlabs' && elevenKey) return elevenSpeech(speech, elevenKey, env, fetcher, signal);
-          if (provider === 'gemini_tts' && geminiKey && geminiModel) return geminiSpeech(speech, geminiKey, geminiModel, fetcher, signal, maxAudioBytes);
+          if (provider === 'gemini_tts' && geminiKey && geminiModel) return geminiSpeech(speech, geminiKey, geminiModel, fetcher, signal, audioLimit);
           return edge({text, voice}, signal);
         });
-        if (audio.byteLength > 0 && audio.byteLength <= maxAudioBytes) return audioResponse(audio, provider, voice);
+        if (audio.byteLength > 0 && audio.byteLength <= audioLimit) return audioResponse(audio, provider, voice);
       } catch {
         // Continue without surfacing provider errors, text or credentials.
       }
     }
-    return fallback();
+    return purpose === 'preview' ? voiceIssue('unavailable',503) : fallback();
   });
 }

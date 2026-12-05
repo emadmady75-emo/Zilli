@@ -5,7 +5,9 @@ import { changePin, saveCompanion, signOut, wipeMemory } from '@/app/actions';
 import { beginEnrollment, disableBiometrics, finishEnrollment } from '@/app/biometrics';
 import { normalizeDigits } from '@/lib/preferences';
 import { normalizePersonalityTuner, personalityAxes, type CompanionWithPersonality } from '@/lib/personality';
+import { findVoicePreset } from '@/lib/voice/voices';
 import { CompanionFields } from './companion-fields';
+import { VoiceCasting } from './voice-casting';
 import { PreferencesControls, useLanguage } from './language-provider';
 import { UserGenderField } from './user-gender-field';
 
@@ -50,7 +52,10 @@ export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, previe
       privacy.current?.focus({preventScroll:true});
     }
   }
-  function update(c: CompanionWithPersonality) { setDraft(c); preview(c); }
+  function update(c: CompanionWithPersonality) {
+    const next = {...c,voicePreset:findVoicePreset(c.gender,c.voicePreset)?.id ?? null};
+    setDraft(next); preview(next);
+  }
   function save(e: FormEvent) {
     e.preventDefault();setNotice(null);
     start(async () => {
@@ -103,6 +108,8 @@ export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, previe
       <label>{copy.nickname}<input dir="auto" required maxLength={60} value={draft.nickname} onChange={e => update({...draft,nickname:e.target.value})}/></label>
       <UserGenderField value={draft.userGender} onChange={userGender=>update({...draft,userGender})}/>
       <CompanionFields value={draft} update={update} keepName/>
+      <VoiceCasting key={`${draft.gender}:${language}`} language={language} gender={draft.gender} value={draft.voicePreset}
+        disabled={pending} change={voicePreset=>update({...draft,voicePreset})}/>
       <fieldset data-personality-controls disabled={pending}>
         <legend>{tunerCopy.title}</legend>
         {personalityAxes.map(axis=>{

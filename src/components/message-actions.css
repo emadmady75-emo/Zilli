@@ -11,9 +11,17 @@
 [dir=rtl] .message-reply-trigger svg { transform:scaleX(-1); }
 @media (hover:hover) and (pointer:fine) {
   .message-actions { opacity:0;transition:opacity .14s ease; }
-  .message-thread:hover .message-actions,.message-thread:focus-within .message-actions,.message-actions[data-open=true] { opacity:1; }
+  .message-thread:hover .message-actions,.message-thread:focus-within .message-actions,.message-actions[data-open=true],.message-actions[data-listening=true] { opacity:1; }
 }
 @media (pointer:coarse) { .message-actions > button { inline-size:42px;block-size:42px; } }
+.message-listen-trigger[data-listen-phase=playing],.message-listen-trigger[data-listen-phase=retry] { background:var(--wash);box-shadow:inset 0 0 0 1px var(--border); }
+.message-listen-trigger[data-listen-phase=failed] { color:var(--muted); }
+@media (prefers-reduced-motion:no-preference) {
+  .message-listen-trigger[data-listen-phase=loading]:not([data-reduced-motion=true]) svg { animation:message-listen-spin .85s linear infinite; }
+  .message-listen-trigger[data-listen-phase=playing]:not([data-reduced-motion=true]) svg { animation:message-listen-pulse 1.25s ease-in-out infinite alternate; }
+}
+@keyframes message-listen-spin { to { transform:rotate(360deg); } }
+@keyframes message-listen-pulse { to { opacity:.6;transform:scale(.88); } }
 .message-reaction-picker { z-index:1;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;inline-size:min(100%,290px);margin-block-start:4px;padding:4px;background:var(--solid);border:1px solid var(--border);border-radius:999px;box-shadow:0 5px 14px #0002; }
 .message-reaction-picker > button { block-size:36px;font-size:1.13rem; }
 .message-reactions { position:absolute;inset-block-end:-13px;inset-inline-end:8px;display:flex;gap:2px; }

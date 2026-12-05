@@ -151,6 +151,64 @@ test('an environment model override and saved English male companion select Puck
   assert.match(liveConnectConstraints.config.systemInstruction,/talk like a close friend in English/);
 });
 
+test('uses only a gender-compatible saved voice preset in the locked token',async()=>{
+  for (const [companion_gender, voice_preset, expectedVoice] of [['female','kore','Kore'],['male','fenrir','Fenrir'],['female','fenrir','Aoede']]) {
+    const {handle,calls}=harness({results:{companion_settings:{data:{...companion,companion_gender,voice_preset},error:null}}});
+    await check(await handle(request({...time,voicePreset:'charon'})),200,{token,model:'gemini-4-live',voiceName:expectedVoice,expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
+    assert.match(calls.find(([op,table])=>op==='select'&&table==='companion_settings')[2],/\bvoice_preset\b/);
+    assert.equal(calls.find(([op])=>op==='mint')[2].liveConnectConstraints.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,expectedVoice);
+  }
+});
+
+test('a configured Serper key locks web_search as the only tool through the real SDK', async t => {
+  const serperKey = 'serper-fixture-never-forwarded';
+  const payloads = [];
+  t.mock.method(globalThis,'fetch',async (_url, init) => {
+    payloads.push(init.body);
+    return Response.json({name:token});
+  });
+  const {handle} = harness({env:{...env, AI_GOOGLE_SEARCH:'off', SERPER_API_KEY:serperKey}, mint:impl.mintGeminiLiveToken});
+  await check(await handle(request()),200,{token, model:'gemini-4-live', voiceName:'Aoede', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
+  assert.equal(payloads.length,1);
+  assert.ok(!payloads[0].includes(serperKey));
+  const setup = JSON.parse(payloads[0]).bidiGenerateContentSetup;
+  assert.equal(setup.tools.length,1);
+  assert.equal(setup.tools[0].googleSearch,undefined);
+  const [declaration] = setup.tools[0].functionDeclarations;
+  assert.equal(declaration.name,'web_search');
+  assert.equal(declaration.behavior,'BLOCKING');
+  assert.equal(declaration.parameters.type,'OBJECT');
+  assert.deepEqual(Object.keys(declaration.parameters.properties),['query']);
+  assert.equal(declaration.parameters.properties.query.type,'STRING');
+  assert.deepEqual(declaration.parameters.required,['query']);
+  const instruction = setup.systemInstruction.parts.map(p => p.text).join('\n');
+  assert.match(instruction,/CAPABILITY OVERRIDE/);
+  assert.match(instruction,/web_search/);
+  assert.doesNotMatch(instruction,/Google Search (?:IS|tool)/);
+});
+
+test('Serper is omitted for withoutSearch and for a tool-free mint retry',async()=>{
+  const envWithSerper={...env,SERPER_API_KEY:'fixture'};
+  const {handle,calls}=harness({env:envWithSerper});
+  assert.equal((await (await handle(request({...time,withoutSearch:true}))).json()).searchEnabled,false);
+  const toolFree=calls.find(([op])=>op==='mint')[2].liveConnectConstraints.config;
+  assert.equal(toolFree.tools,undefined);
+  assert.doesNotMatch(toolFree.systemInstruction,/CAPABILITY OVERRIDE/);
+
+  const configs=[];
+  const retry=harness({env:envWithSerper,mint:async(_key,{liveConnectConstraints:{config}})=>{
+    configs.push(config);
+    if (configs.length===1) throw Object.assign(new Error('private diagnostic'),{status:422});
+    return {name:token};
+  }});
+  assert.equal((await (await retry.handle(request())).json()).searchEnabled,false);
+  assert.equal(configs.length,2);
+  assert.equal(configs[0].tools[0].functionDeclarations[0].name,'web_search');
+  assert.match(configs[0].systemInstruction,/CAPABILITY OVERRIDE/);
+  assert.equal(configs[1].tools,undefined);
+  assert.doesNotMatch(configs[1].systemInstruction,/CAPABILITY OVERRIDE/);
+});
+
 test('token minting errors or missing handles return only a stable fallback reason', async () => {
   for (const mint of [async () => {throw new Error('private provider detail');}, async () => ({}), async () => ({name:env.GEMINI_API_KEY})]) {
     const {handle} = harness({mint});

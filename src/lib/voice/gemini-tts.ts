@@ -1,14 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { mediaType } from './request.ts';
 import type { VoiceFetcher, VoiceLanguage } from './request.ts';
+import { resolveVoicePreset, type VoicePreset } from './voices.ts';
 
-const defaultModel = 'gemini-2.5-flash-preview-tts';
-const cutoverModel = 'gemini-3.8-flash-lite-tts';
-const voices = {female:'Aoede', male:'Puck'} as const;
+const legacyModel = 'gemini-2.5-flash-preview-tts';
+const defaultModel = 'gemini-3.8-flash-lite-tts';
 const wavHeaderBytes = 44;
 const defaultSampleRate = 24000;
 
-type Speech = {text: string; language: VoiceLanguage; companionGender: keyof typeof voices};
+type Speech = {text: string; language: VoiceLanguage; companionGender: 'female' | 'male'; preset?: VoicePreset};
 type GeminiResponse = {candidates?: {finishReason?: string; content?: {parts?: {
   inlineData?: {mimeType?: unknown; data?: unknown};
 }[]}}[]};
@@ -85,16 +85,17 @@ function wrapPcmInWav(pcm: Buffer, sampleRate: number) {
 
 export function resolveGeminiTtsModel(configured: string | undefined) {
   const model = configured?.trim() || defaultModel;
-  return model === defaultModel || model === cutoverModel ? model : null;
+  return model === defaultModel || model === legacyModel ? model : null;
 }
 
-export async function geminiSpeech({text, language, companionGender}: Speech, key: string,
-  model: typeof defaultModel | typeof cutoverModel, fetcher: VoiceFetcher, signal: AbortSignal, maxAudioBytes: number) {
-  const style = language === 'ar'
+export async function geminiSpeech({text, language, companionGender, preset}: Speech, key: string,
+  model: typeof defaultModel | typeof legacyModel, fetcher: VoiceFetcher, signal: AbortSignal, maxAudioBytes: number) {
+  const dialect = language === 'ar'
     ? 'Speak naturally in warm, authentic modern Egyptian Arabic. Do not add Classical Arabic tanween or formal news-anchor intonation. Speak casually like a close friend on a phone call.'
     : 'Speak in natural, warm English, casually like a close friend on a phone call.';
+  const style = preset ? `${dialect} ${preset.style}` : dialect;
   // The legacy model takes instructions in the prompt; 3.8 treats text as a verbatim transcript.
-  const structured = model === cutoverModel;
+  const structured = model === defaultModel;
   const part = structured ? {text, speechMetadata:{style}} : {text:`${style} Read only the following text aloud:\n\n${text}`};
   const response = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method:'POST', redirect:'error', signal,
@@ -103,7 +104,7 @@ export async function geminiSpeech({text, language, companionGender}: Speech, ke
       contents:[{parts:[part]}],
       generationConfig:{
         responseModalities:['AUDIO'],
-        speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:voices[companionGender]}}},
+        speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:(preset ?? resolveVoicePreset(companionGender,null)).voiceName}}},
         ...(structured && {responseFormat:{audio:{mimeType:'AUDIO_L16', sampleRate:defaultSampleRate}}}),
       },
     }),

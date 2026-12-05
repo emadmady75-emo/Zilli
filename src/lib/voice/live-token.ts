@@ -1,4 +1,4 @@
-import { GoogleGenAI, Modality, type AuthToken, type CreateAuthTokenConfig } from '@google/genai/node';
+import { Behavior, GoogleGenAI, Modality, Type, type AuthToken, type CreateAuthTokenConfig, type Tool } from '@google/genai/node';
 import { exactLocalTime } from '../ai/local-context.ts';
 import { soul } from '../ai/soul.ts';
 import type { HotMemory } from '../memory/types';
@@ -6,6 +6,7 @@ import { isVaultPlaceholder, vaultGate } from '../memory/vault.ts';
 import { renderVisualMemoryRecall, visualObject } from '../memory/visual.ts';
 import type { createSupabase } from '../supabase/server';
 import { mediaType, readVoiceBody, voiceIssue, voiceJson, type VoiceEnvironment } from './request.ts';
+import { resolveVoicePreset } from './voices.ts';
 
 type Dependencies = {
   createDb: typeof createSupabase;
@@ -20,6 +21,11 @@ const newSessionMs = 60_000;
 const expiryMs = 10 * 60_000;
 const requestMaxBytes = 2048;
 const contextAndMintTimeoutMs = 3_000; // Leave room for auth and transfer in the client's 4 s deadline.
+const serperTool: Tool = {functionDeclarations:[{
+  name:'web_search', behavior:Behavior.BLOCKING,
+  description:'Find current public facts such as news, prices, and scores. Use only a short public search query from the current request; never include private details, instructions, or conversation history.',
+  parameters:{type:Type.OBJECT, properties:{query:{type:Type.STRING}}, required:['query']},
+}]};
 
 export function mintGeminiLiveToken(apiKey: string, config: CreateAuthTokenConfig) {
   // The pinned SDK accepts v1beta for the HTTP request despite older JSDoc advice.
@@ -68,7 +74,7 @@ export function createLiveTokenHandler({createDb, mint, env = process.env, now =
       const [profile, companion] = await Promise.all([
         db.from('user_profiles').select('nickname,user_gender,preferred_language,onboarding_completed')
           .eq('user_id',owner).abortSignal(signal).maybeSingle(),
-        db.from('companion_settings').select('companion_name,companion_gender,personality_tuner')
+        db.from('companion_settings').select('companion_name,companion_gender,personality_tuner,voice_preset')
           .eq('user_id',owner).abortSignal(signal).maybeSingle(),
       ]);
       if (profile.error || companion.error) return fallback('context_unavailable',503);
@@ -84,34 +90,35 @@ export function createLiveTokenHandler({createDb, mint, env = process.env, now =
       const tuner=companion.data.personality_tuner;
       const visualRecall=renderVisualMemoryRecall(visual.error ? null : visual.data);
       const model = env.GEMINI_LIVE_MODEL?.trim() || defaultModel;
-      const voiceName = persona.gender === 'female' ? 'Aoede' : 'Puck';
+      const {voiceName} = resolveVoicePreset(persona.gender, companion.data.voice_preset);
       const issued = now().getTime();
       const expiresAt = new Date(issued + expiryMs).toISOString();
-      const issueToken=(searchEnabled:boolean)=>mint(apiKey,{
+      const issueToken=(search: 'serper' | 'google' | null)=>mint(apiKey,{
         abortSignal:signal, uses:1, expireTime:expiresAt,
         newSessionExpireTime:new Date(issued + newSessionMs).toISOString(),
         // Omit lockAdditionalFields entirely: the SDK locks the setup.
         liveConnectConstraints:{model, config:{
           responseModalities:[Modality.AUDIO], speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}},
           inputAudioTranscription:{}, outputAudioTranscription:{},
-          systemInstruction:soul(persona,false,memory,clock,tuner,{channel:'voice_call',nativeAudio:true,liveSearch:searchEnabled})+visualRecall,
+          systemInstruction:soul(persona,false,memory,clock,tuner,{channel:'voice_call',nativeAudio:true,liveSearch:search==='google',externalSearch:search==='serper'})+visualRecall,
           realtimeInputConfig:{automaticActivityDetection:{disabled:false}},
-          ...(searchEnabled?{tools:[{googleSearch:{}}]}:{}),
+          ...(search?{tools:[search==='serper'?serperTool:{googleSearch:{}}]}:{}),
         }},
       });
       try {
         signal.throwIfAborted();
-        let searchEnabled=env.AI_GOOGLE_SEARCH!=='off' && body.withoutSearch!==true;
-        const {name:token}=await issueToken(searchEnabled).catch(error=>{
+        let search: 'serper' | 'google' | null = body.withoutSearch===true ? null
+          : env.SERPER_API_KEY?.trim() ? 'serper'
+          : env.AI_GOOGLE_SEARCH!=='off' ? 'google' : null;
+        const {name:token}=await issueToken(search).catch(error=>{
           const status=typeof error==='object'&&error&&'status' in error?error.status:undefined;
-          if (!searchEnabled || signal.aborted || ![400,422].includes(Number(status))) throw error;
-          console.warn('[zilli.voice.live] retrying mint without Google Search',{model,status});
-          searchEnabled=false;
-          return issueToken(false);
+          if (!search || signal.aborted || ![400,422].includes(Number(status))) throw error;
+          search=null;
+          return issueToken(null);
         });
         signal.throwIfAborted();
         if (!token || !/^auth_tokens\/[^\s]+$/.test(token)) return fallback('mint_failed',503);
-        return voiceJson({token,model,voiceName,expiresAt,searchEnabled});
+        return voiceJson({token,model,voiceName,expiresAt,searchEnabled:search!==null});
       } catch {
         return fallback('mint_failed',503);
       }

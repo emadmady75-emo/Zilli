@@ -1,4 +1,5 @@
 import { webcrypto } from 'node:crypto';
+import { findVoicePreset } from '../voice/voices.ts';
 
 export const maxSoulFile=48*1024*1024;
 const maxPlaintext=36*1024*1024-4096;
@@ -24,6 +25,7 @@ function validPayload(value:unknown):value is {schemaVersion:1;app:'Zilli';expor
   const {profilePrefs:p,companion_settings:c,identity_profile:i,open_loops:o,blind_spots:b,secrets_vault:v,messages:m}=value.data;
   return object(p)&&text(p.nickname,120,1)&&inSet(p.preferred_language,'ar','en')&&inSet(p.preferred_theme,'light','dark')&&inSet(p.user_gender,'male','female')
     &&object(c)&&text(c.companion_name,120,1)&&inSet(c.companion_gender,'male','female')&&inSet(c.avatar_preset,...(c.companion_gender==='male'?['mared_classic','mared_echo']:['nour_classic','nour_echo']))&&inSet(c.aura_color,'#6366F1','#10B981','#F59E0B','#F43F5E')&&timestamp(c.updated_at)
+    &&(c.voice_preset==null||!!findVoicePreset(c.companion_gender==='male'?'male':'female',c.voice_preset))
     &&object(i)&&text(i.bio_summary,24_000)&&text(i.vibe_style,4_000)&&inSet(i.life_pace,'calm','balanced','fast')&&object(i.core_traits)&&preferences(i.preferences)&&timestamp(i.updated_at)
     &&rows(o,100_000,r=>text(r.topic,24_000,1)&&(r.context===null||text(r.context,24_000))&&inSet(r.status,'open','resolved')&&(r.follow_up_at===null||timestamp(r.follow_up_at))&&timestamp(r.updated_at))
     &&rows(b,100_000,r=>text(r.area,24_000,1)&&Number.isInteger(r.priority)&&Number(r.priority)>0&&Number(r.priority)<=2147483647&&typeof r.resolved==='boolean')

@@ -25,10 +25,13 @@ import { acceptsAttachment, ATTACHMENT_ACCEPT } from '@/lib/attachments/accept';
 import { PinAttachments, useVisualMemories, VisualMemoryNotice } from './visual-memories';
 import { VoiceCall } from './voice-call';
 import { parseVoiceSummaryCard } from '@/lib/voice/summary-card';
+import { messageListenText } from '@/lib/voice/listen-text';
+import { resolveVoicePreset } from '@/lib/voice/voices';
 import { chatRequest, requestUserReaction, type ChatSubmission } from '@/lib/timeline/chat-client';
 import { isReaction, type Reaction } from '@/lib/timeline/reactions';
 import { searchPlaceholders } from '@/lib/ai/quoted-message';
 import { MessageActions, MessageReactionBadges, MessageReactionPicker, messageActionCopy } from './message-actions';
+import { messageListenCopy, useMessageListen } from './message-listen';
 import { chatQuoteCopy, MessageQuote, ReplyDraft } from './message-quote';
 import './message-actions.css';
 
@@ -100,7 +103,12 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const active=useRef<AbortController|null>(null);
   const callEpoch=useRef(0);
   const [call,setCall]=useState<{epoch:number}|null>(null);
-  const openCall=useCallback(()=>{if(!active.current)setCall({epoch:callEpoch.current});},[]);
+  const voicePreset=resolveVoicePreset(saved.gender,saved.voicePreset).id;
+  const listenBlocked=!!(call||settings||mirror);
+  const {audio:listenAudio,state:listening,stop:stopListening,clear:clearListening,toggle:toggleListen}=useMessageListen(
+    JSON.stringify([saved.nickname,saved.userGender,saved.name,saved.gender]),voicePreset,language,listenBlocked,
+  );
+  const openCall=useCallback(()=>{if(!active.current){stopListening();setCall({epoch:callEpoch.current});}},[stopListening]);
   const closeCall=useCallback(()=>setCall(null),[]);
   const failedSubmission=useRef<ChatSubmission|null>(null);
   const stick=useRef(true);
@@ -128,6 +136,10 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const speaking=copy[saved.gender==='female'?'speakingFemale':'speaking'];
   const days=useMemo(()=>messageDays(messages,language),[messages,language]);
   const messageIndex=useMemo(()=>new Map(messages.map(message=>[message.id,message])),[messages]);
+  const summaries=useMemo(()=>new Map(messages.filter(m=>m.role==='assistant'&&m.mood_tag==='call_summary')
+    .map(m=>[m.id,parseVoiceSummaryCard(m.content)])),[messages]);
+  const listenTexts=useMemo(()=>new Map(messages.filter(m=>m.role==='assistant')
+    .map(m=>[m.id,messageListenText(m,sessionReplies[m.id]?.sessionText,summaries.get(m.id)??null)])),[messages,sessionReplies,summaries]);
   const quotePreviews=useMemo(()=>new Map(messages.map(message=>[message.id,quotePreview(message)])),[messages]);
   const clock=useMemo(()=>new Intl.DateTimeFormat(language,{hour:'numeric',minute:'2-digit'}),[language]);
   const sender=(role:Message['role'])=>role==='user'?copy.you:saved.name;
@@ -349,6 +361,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     else {setChatError(undefined);setRetry(n=>n+1);}
   }
   function reset() {
+    clearListening();
     callEpoch.current++;
     closeCall();
     visualMemory.clear();
@@ -370,7 +383,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const callLabel=language==='ar'?'مكالمة':'Call';
   const callDisabled=pending||!!call||state!=='ready';
   const lockDisabled=!hasPin&&pending;
-  const handleLock=()=>hasPin?lock():setSettings('privacy');
+  const handleLock=()=>{if(hasPin){clearListening();lock();}else setSettings('privacy');};
   return <div ref={frame} className="frame workspace-frame" style={auraStyle(draft.aura)}><header className="header"><Brand label={copy.brand}/><div className="header-actions">
     <button className="icon" type="button" disabled={callDisabled} aria-label={callLabel} title={callLabel} onClick={openCall}><Phone size={18} aria-hidden="true"/></button>
     <div className="workspace-desktop-actions"><PreferencesControls/><button className="icon" type="button" disabled={lockDisabled} aria-label={copy.lock} title={copy.lock} onClick={handleLock}><LockKeyhole size={18} aria-hidden="true"/></button></div>
@@ -389,6 +402,8 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       onDrop={e=>{if(!e.dataTransfer.types.includes('Files'))return;e.preventDefault();dragDepth.current=0;setDragging(false);stageFiles(Array.from(e.dataTransfer.files));}}>
       {dragging&&<div className="attachment-drop"><Paperclip size={24}/>{fileCopy.drop}</div>}
       <header className="conversation-header"><h2 id="room-title"><MessagesSquare size={18}/> {copy.room}</h2></header>
+      <audio ref={listenAudio} hidden preload="none"/>
+      <span role="status" className="sr-only">{listening?.phase==='failed'?messageListenCopy[language].failed:listening?.phase==='retry'?messageListenCopy[language].retry:''}</span>
       <div className="timeline" ref={timeline} role="log" aria-label={copy.room} tabIndex={0} onLoadCapture={syncStickyTimeline} onScroll={e=>{
         const a=e.currentTarget,extent=a.scrollHeight-a.clientHeight;
         // Resizing the viewport or loading an image can also emit scroll events.
@@ -402,7 +417,8 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
         {nextCursor && <div className="timeline-history"><button ref={olderButton} className="secondary" type="button" aria-disabled={olderState==='loading'} onClick={()=>void loadOlder()}>{copy.loadOlder}</button><span role="status">{olderState==='loading'?copy.loadingOlder:olderState==='error'?copy.olderFailed:null}</span></div>}
         {days.map(({message:m,day}) => {
           const text=sessionReplies[m.id]?.sessionText??m.content;
-          const summary=m.role==='assistant'&&m.mood_tag==='call_summary'?parseVoiceSummaryCard(m.content):null;
+          const summary=summaries.get(m.id);
+          const listenText=listenTexts.get(m.id);
           const open=reactionPicker===m.id,busy=reacting.has(m.id);
           const quoted=m.reply_to_message_id?messageIndex.get(m.reply_to_message_id):undefined;
           const snippet=quotePreviews.get(m.id);
@@ -411,7 +427,9 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
             <article data-message-id={m.id} data-quote-highlight={highlighted===m.id||undefined} tabIndex={-1} className={`message ${m.role}${summary?' voice-summary-card':''}`}>
               <div className="message-meta"><span><bdi>{sender(m.role)}</bdi> · <time dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time></span>
                 <MessageActions id={m.id} language={language} open={open} onToggle={()=>setReactionPicker(open?null:m.id)} replyDisabled={pending} replyUnavailable={!snippet}
-                  onReply={()=>{if(snippet)changeQuote({id:m.id,role:m.role,preview:snippet});}}/>
+                  onReply={()=>{if(snippet)changeQuote({id:m.id,role:m.role,preview:snippet});}}
+                  listen={listenText?{phase:listening?.messageId===m.id?listening.phase:undefined,disabled:listenBlocked,reducedMotion:saved.reducedMotion,
+                    onClick:()=>toggleListen({messageId:m.id,text:listenText,language,companionGender:saved.gender,voicePreset})}:undefined}/>
               </div>
               {m.mood_tag?.startsWith('voice_')&&<span className="voice-turn-tag"><Phone size={12} aria-hidden="true"/>{language==='ar'?'مكالمة':'Voice call'}</span>}
               {(m.reply_to_message_id||m.reply_to_preview)&&<MessageQuote language={language} sender={quoted?sender(quoted.role):undefined} preview={m.reply_to_preview} jump={quoted?()=>jumpToQuote(quoted.id):undefined}/>}

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { CornerUpLeft, SmilePlus } from 'lucide-react';
 import { reactions, type Reaction } from '@/lib/timeline/reactions';
 import type { Language } from '@/lib/preferences';
+import { MessageListenButton, type ListenControl } from './message-listen';
 
 const emojiNames={
   en:{'❤️':'Heart','😂':'Laugh','🌹':'Rose','🔥':'Fire','👍':'Thumbs up','😮':'Surprised','😢':'Sad'},
@@ -16,16 +17,17 @@ export const messageActionCopy={
 const triggerId=(id:string)=>`reaction-trigger-${id}`;
 const pickerId=(id:string)=>`reaction-picker-${id}`;
 
-export function MessageActions({id,language,open,onToggle,onReply,replyDisabled,replyUnavailable}:{
-  id:string;language:Language;open:boolean;onToggle:()=>void;onReply:()=>void;replyDisabled:boolean;replyUnavailable:boolean;
+export function MessageActions({id,language,open,onToggle,onReply,replyDisabled,replyUnavailable,listen}:{
+  id:string;language:Language;open:boolean;onToggle:()=>void;onReply:()=>void;replyDisabled:boolean;replyUnavailable:boolean;listen?:ListenControl;
 }) {
   const copy=messageActionCopy[language];
   const replyLabel=replyUnavailable?copy.replyUnavailable:copy.reply;
-  return <div className="message-actions" data-open={open}>
+  return <div className="message-actions" data-open={open} data-listening={!!listen?.phase||undefined}>
     <button id={triggerId(id)} className="message-react-trigger" type="button" aria-label={copy.react} title={copy.react}
       aria-expanded={open} aria-controls={open?pickerId(id):undefined} onClick={onToggle}
       onKeyDown={event=>{if(open&&event.key==='Escape'){event.preventDefault();onToggle();}}}><SmilePlus size={16} aria-hidden="true"/></button>
     <button className="message-reply-trigger" type="button" aria-label={replyLabel} title={replyLabel} disabled={replyDisabled||replyUnavailable} onClick={onReply}><CornerUpLeft size={16} aria-hidden="true"/></button>
+    {listen&&<MessageListenButton language={language} {...listen}/>}
   </div>;
 }
 

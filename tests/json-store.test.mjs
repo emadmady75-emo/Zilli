@@ -24,11 +24,13 @@ test('JSON snapshot is durable on acknowledged writes and migrates Sprint 1 data
     assert.equal(Object.hasOwn(snap.tables['mared_private.privacy_locks'][0],'pin'),false);
     await f.close();f=undefined;
     delete snap.tables['public.user_profiles'][0].user_gender;
+    delete snap.tables['public.companion_settings'][0].voice_preset;
     delete snap.tables['mared_private.memory_state'];
     delete snap.tables['mared_private.memory_receipts'];
     await writeFile(paths.jsonPath,JSON.stringify(snap));
     f=await fixture({jsonPath:paths.jsonPath});
     assert.equal(JSON.parse(await readFile(paths.jsonPath,'utf8')).tables['public.user_profiles'][0].user_gender,'male');
+    assert.equal(JSON.parse(await readFile(paths.jsonPath,'utf8')).tables['public.companion_settings'][0].voice_preset,null);
     assert.deepEqual(JSON.parse(await readFile(paths.jsonPath,'utf8')).tables['mared_private.memory_state'],[]);
     const {access_token:second}=await (await request('/auth/v1/token?grant_type=password',demoAccount)).json();
     const change={p_nickname:'QA',p_name:'Nour',p_gender:'female',p_avatar:'nour_echo',p_aura:'#10B981',p_user_gender:'female'};
@@ -39,5 +41,11 @@ test('JSON snapshot is durable on acknowledged writes and migrates Sprint 1 data
     assert.equal((await f.db.query('select nickname from public.user_profiles')).rows[0].nickname,'QA');
     assert.equal((await f.db.query('select content from public.messages')).rows[0].content,'disk proof');
     assert.equal((await f.db.query("select public.verify_privacy_pin('0268') v")).rows[0].v,'ok');
+    const cast={...change,p_personality_tuner:{mood:45,honesty:65,replyLength:45},p_reduced_motion:false,p_voice_preset:'leda'};
+    assert.equal((await request('/rest/v1/rpc/save_companion',cast,second)).status,200);
+    await f.close();f=undefined;
+    f=await fixture({jsonPath:paths.jsonPath});
+    assert.equal((await f.db.query('select voice_preset from public.companion_settings')).rows[0].voice_preset,'leda');
+    assert.equal((await f.db.query('select content from public.messages')).rows[0].content,'disk proof');
   } finally {await f?.close();await rm(folder,{recursive:true,force:true});}
 });

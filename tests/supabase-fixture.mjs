@@ -76,6 +76,8 @@ export async function fixture({ dataDir, jsonPath } = {}) {
       const {rows:[{ready}]}=await db.query('select to_regprocedure($1) is not null ready',[`public.${signature}`]);
       if(!ready) await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'));
     }
+    const {rows:[{ready:casting}]}=await db.query("select to_regprocedure('public.save_companion(text,text,text,text,text,text,jsonb,boolean,text)') is not null ready");
+    if(!casting) await db.exec(await readFile(new URL('../supabase/migrations/017_voice_casting.sql',import.meta.url),'utf8'));
     const upgraded=snapshot && await restoreSnapshot(db,snapshot);
     await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${uid}',false), set_config('request.jwt.claim.session_id','${sid}',false);`);
     if (jsonPath && (!snapshot || upgraded)) await writeSnapshot(db,jsonPath);

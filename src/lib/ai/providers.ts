@@ -1,6 +1,8 @@
 import { sseData } from './sse.ts';
 import { moodStream, type Mood, type ReactionEvent } from './mood.ts';
 import { collectWebSources, parseSearchSuggestions, type Source } from './live-search.ts';
+import { searchSerper, type SearchLanguage } from '../search/serper.ts';
+import { evidenceInstruction, searchEvidence } from '../search/evidence.ts';
 export { needsLiveSearch } from './live-search.ts';
 export type InlineData = {mimeType:string;data:string};
 export type Turn = {role:'user'|'assistant';content:string;inlineData?:InlineData[]};
@@ -51,8 +53,9 @@ function acceptsInlineData(config:Config) {
 }
 
 function statusError(status:number,code?:unknown) {
-  return new ProviderError(status===429?'rate_limited':[401,403].includes(status)?'provider_auth':'provider_failed',
-    [408,425,429].includes(status) || (status>=500 && status<=599),status,
+  const quota=status===429||code==='RESOURCE_EXHAUSTED'||code==='QUOTA_EXCEEDED';
+  return new ProviderError(quota?'rate_limited':[401,403].includes(status)?'provider_auth':'provider_failed',
+    quota || [408,425].includes(status) || (status>=500 && status<=599),status,
     typeof code==='string'&&/^[A-Z_]{3,45}$/.test(code)?code:status===429?'RESOURCE_EXHAUSTED':undefined);
 }
 export function providerConfig(env: Env): {status:'ok';config:Config}|ConfigFailure {
@@ -205,33 +208,57 @@ async function* streamProvider(config:Config, system:string, turns:Turn[], signa
   if (!complete) throw new ProviderError('provider_failed',true);
 }
 
-export type WaterfallOptions = {live?:boolean;grounding?:boolean;send?:typeof fetch;recoverAfterOutput?:boolean;reportModel?:boolean;groundedSystem?:string};
+export type WaterfallOptions = {live?:boolean;grounding?:boolean;send?:typeof fetch;recoverAfterOutput?:boolean;reportModel?:boolean;groundedSystem?:string;unverifiedSystem?:string;
+  searchQuery?:string;externalSearch?:{language:SearchLanguage;apiKey:string;system:string;preferred?:boolean}};
 export type WaterfallEvent = {type:'mood';mood:Mood}|{type:'delta';text:string}|{type:'sources';sources:Source[];suggestions?:Source[]}|{type:'reset'}|{type:'model';model:string;provider:string}|ReactionEvent;
 
 const ungroundedLive='This request asks for live information, but you cannot verify current information here. Say that plainly in the user’s language. Do not guess current facts, imply you searched, or invent sources. You may offer timeless context or ask the user to share a source.';
+const defaultGroundedSystem='Answer naturally in the language of the question. Use Google Search to verify current facts. Start with [[MOOD:copilot]] and a newline.';
+const isolatedLiveSystem='Answer naturally in the language of the question. Start with [[MOOD:copilot]] and a newline.';
 
 
 export async function* streamWaterfall(configs:readonly Config[], system:string, turns:Turn[], signal:AbortSignal,
   options:WaterfallOptions={}):AsyncGenerator<WaterfallEvent> {
   signal.throwIfAborted();
   const inlineData=currentInlineData(turns), vision=inlineData.length>0;
-  const search=!vision&&options.live===true&&options.grounding===true;
-  const searchConfigs=search?configs.filter(acceptsInlineData):[];
-  const candidates=vision?configs.filter(acceptsInlineData):searchConfigs.length
-    ?[...searchConfigs,...configs.filter(config=>!acceptsInlineData(config))]:configs;
-  if (vision && !candidates.length) throw new ProviderError('vision_unavailable');
+  const live=!vision&&options.live===true;
+  const current=turns.at(-1);
+  const searchQuery=options.searchQuery??(current?.role==='user'?current.content:undefined);
+  const searchTurns:Turn[]=searchQuery?[{role:'user',content:searchQuery}]:[];
+  const external=live&&options.searchQuery?options.externalSearch:undefined;
+  const searchConfigs=live&&options.grounding===true&&searchTurns.length?configs.filter(acceptsInlineData):[];
+  const plainConfigs=vision?configs.filter(acceptsInlineData):configs;
+  if (vision && !plainConfigs.length) throw new ProviderError('vision_unavailable');
   const deadline=new AbortController();
   const limit=setTimeout(()=>deadline.abort(new ProviderError('provider_failed')),48_000);
   const overall=AbortSignal.any([signal,deadline.signal]);
   let lastError=new ProviderError('provider_failed');
   let searchQuota=false;
   const retried=new Set<string>();
+  async function retrieveEvidence() {
+    if (!external || !options.searchQuery) return null;
+    try {
+      return searchEvidence(options.searchQuery,await searchSerper(options.searchQuery,external.language,{
+        apiKey:external.apiKey,signal:overall,send:options.send,
+      }));
+    } catch {overall.throwIfAborted();return null;}
+  }
   try {
-    for (const [index,config] of candidates.entries()) {
+    let evidence=external?.preferred?await retrieveEvidence():null;
+    const candidates=[
+      ...(evidence?[]:searchConfigs.map(config=>({config,grounded:true}))),
+      ...(external?plainConfigs:searchConfigs.length?configs.filter(config=>!acceptsInlineData(config)):plainConfigs)
+        .map(config=>({config,grounded:false})),
+    ];
+    let searchAttempted=!!external?.preferred;
+    for (const [index,{config,grounded}] of candidates.entries()) {
       const upstream=`${config.provider}:${config.base.origin}`;
-      const grounded=search&&acceptsInlineData(config);
-      if (!grounded&&searchQuota) throw new ProviderError('search_quota',true);
-      const prompt=options.live===true?`${system}\n\n${ungroundedLive}`:system;
+      if (grounded&&external&&searchQuota) continue; // Immediately cascade to Serper instead of another grounded attempt.
+      if (!grounded && external && !searchAttempted) {searchAttempted=true;evidence=await retrieveEvidence();}
+      if (!grounded&&searchQuota&&!external) throw new ProviderError('search_quota',true);
+      const prompt=grounded?(options.groundedSystem??defaultGroundedSystem):evidence?`${external?.system}\n\n${evidenceInstruction}`:
+        live?`${options.unverifiedSystem??(options.searchQuery?isolatedLiveSystem:system)}\n\n${ungroundedLive}`:system;
+      const input:Turn[]=grounded?searchTurns:evidence?[{role:'user',content:evidence.content}]:live&&options.searchQuery?searchTurns:turns;
       while (true) {
         overall.throwIfAborted();
         const attempt=new AbortController();
@@ -241,7 +268,7 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
         const grounding=grounded?{sources:new Map<string,Source>(),suggestions:[] as Source[],hasWidget:false}:undefined;
         let visible=false, mood:Mood='copilot', buffered='', reaction:ReactionEvent|undefined;
         try {
-          for await (const event of moodStream(streamProvider(config,grounded?(options.groundedSystem ?? 'Answer naturally in the language of the question. Use Google Search to verify current facts. Start with [[MOOD:copilot]] and a newline.'):prompt,grounded?turns.slice(-1):turns,attemptSignal,options.send,grounding,inlineData))) {
+          for await (const event of moodStream(streamProvider(config,prompt,input,attemptSignal,options.send,grounding,inlineData))) {
             attemptSignal.throwIfAborted();
             if (event.type==='mood') {mood=event.mood;continue;}
             if (event.type==='reaction') {reaction=event;continue;}
@@ -269,6 +296,7 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
             yield {type:'sources',sources:[...grounding.sources.values()],...(grounding.suggestions.length?{suggestions:grounding.suggestions}:{})};
           }
           if (!visible) throw new ProviderError(grounded?'search_unavailable':'provider_failed');
+          if (evidence && !grounded) yield {type:'sources',sources:evidence.sources};
           if (reaction) yield reaction;
           if (options.reportModel) yield {type:'model',model:config.model,provider:config.provider==='gemini'?'Gemini':config.loopback?'Local':config.base.hostname==='api.groq.com'?'Groq':config.base.hostname==='openrouter.ai'?'OpenRouter':'OpenAI-compatible'};
           return;
@@ -297,8 +325,8 @@ export async function* streamWaterfall(configs:readonly Config[], system:string,
         }
       }
     }
-    if (searchQuota) throw new ProviderError('search_quota',true);
-    if (searchConfigs.length) throw new ProviderError('search_unavailable',true);
+    if (searchQuota && !external) throw new ProviderError('search_quota',true);
+    if (searchConfigs.length && !external) throw new ProviderError('search_unavailable',true);
     throw lastError;
   } catch (error) {
     signal.throwIfAborted();

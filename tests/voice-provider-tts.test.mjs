@@ -70,13 +70,13 @@ test('a stalled primary Edge attempt leaves Gemini a live signal', async () => {
   assert.deepEqual(attempts,['edge','gemini']);
 });
 
-test('Gemini sends the appropriate voice and speaking directions and returns a playable PCM WAV', async () => {
+test('the explicit legacy Gemini override sends speaking directions and returns a playable PCM WAV', async () => {
   for (const [language,companionGender,text,voice,direction] of [
     ['ar','female','مفيش صوت يا عمده','Aoede',/Egyptian Arabic.*tanween/s],
     ['en','male','We can talk','Puck',/natural.*English/is],
   ]) {
     const sent = [];
-    const {handle,calls} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture-gemini'}, fetcher:async (...args) => {
+    const {handle,calls} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture-gemini',GEMINI_TTS_MODEL:'gemini-2.5-flash-preview-tts'}, fetcher:async (...args) => {
       sent.push(args);
       return geminiAudio();
     }});
@@ -115,10 +115,10 @@ test('Gemini sends the appropriate voice and speaking directions and returns a p
   }
 });
 
-test('the server model override uses Gemini 3.8 structured style and explicitly asks for raw PCM', async () => {
+test('the default Gemini model uses 3.8 structured style and explicitly asks for raw PCM', async () => {
   const model = 'gemini-3.8-flash-lite-tts';
   const sent = [];
-  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture', GEMINI_TTS_MODEL:model}, fetcher:async (...args) => {
+  const {handle} = harness({env:{VOICE_TTS_PRIMARY:'gemini_tts',GEMINI_API_KEY:'fixture'}, fetcher:async (...args) => {
     sent.push(args);
     return geminiAudio();
   }});

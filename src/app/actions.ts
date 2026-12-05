@@ -10,6 +10,7 @@ import { writePreferences } from '@/lib/server-preferences';
 import type { PinResult } from '@/lib/supabase/types';
 import type { MessagePage } from '@/lib/timeline/messages';
 import { readMessagePage } from '@/lib/timeline/server';
+import { findVoicePreset } from '@/lib/voice/voices';
 
 type Result = { status: 'ok' | 'invalid' | 'offline' | 'failed' };
 
@@ -79,8 +80,9 @@ export async function finishOnboarding(c: Companion, prefs: Preferences, pin: st
 
 export async function saveCompanion(c: CompanionWithPersonality): Promise<Result> {
   if (!validCompanion(c) || !genders.includes(c.userGender) || !validPersonalityTuner(c.personalityTuner) || typeof c.reducedMotion!=='boolean') return { status: 'invalid' };
+  if (c.voicePreset != null && !findVoicePreset(c.gender,c.voicePreset)) return {status:'invalid'};
   const { db } = await workspaceSession();
-  const { error } = await db.rpc('save_companion', {...companionArgs(c),p_personality_tuner:c.personalityTuner,p_reduced_motion:c.reducedMotion});
+  const { error } = await db.rpc('save_companion', {...companionArgs(c),p_personality_tuner:c.personalityTuner,p_reduced_motion:c.reducedMotion,p_voice_preset:c.voicePreset??null});
   return { status: error ? 'failed' : 'ok' };
 }
 

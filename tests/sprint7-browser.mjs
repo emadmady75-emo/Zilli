@@ -50,7 +50,7 @@ const childEnv={...env,
   NEXT_PUBLIC_SUPABASE_URL:backend.url,NEXT_PUBLIC_SUPABASE_ANON_KEY:backend.apiKey,MARED_APP_URL:origin,
   MARED_LOCAL_ATTACHMENTS:'1',MARED_UPLOADS_DIR:uploads,
   SUPABASE_SERVICE_ROLE_KEY:backend.serviceKey,AI_PROVIDER:'openai_compatible',AI_MODEL:'voice-fixture',AI_BASE_URL:`http://127.0.0.1:${fake.address().port}/v1`,AI_API_KEY:'',MEMORY_AI_PROVIDER:'local',AI_GOOGLE_SEARCH:'on',
-  AI_FALLBACK_ORDER:'groq,gemini', GEMINI_API_KEY:'search-fixture',GROQ_API_KEY:'',OPENROUTER_API_KEY:'',ELEVENLABS_API_KEY:'',
+  AI_FALLBACK_ORDER:'groq,gemini', GEMINI_API_KEY:'search-fixture',GROQ_API_KEY:'',OPENROUTER_API_KEY:'',ELEVENLABS_API_KEY:'',SERPER_API_KEY:'',SEARCH_PROVIDER:'',
 };
 let browser,next,output='';
 const launch=(args)=>{

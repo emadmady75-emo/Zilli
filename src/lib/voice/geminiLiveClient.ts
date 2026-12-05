@@ -1,11 +1,66 @@
 import { createLiveCapture, createLivePlayback } from './gemini-live-audio.ts';
 import { createLivePcmResampler, decodeLivePcm, LIVE_INPUT_MIME, livePcmBase64 } from './gemini-live-pcm.ts';
+import { isPrivateSpeech } from './client-api.ts';
 
 const ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 const SETUP_TIMEOUT_MS = 5_000;
 const SOCKET_HIGH_WATER_BYTES = 64 * 1024;
 const MAX_SERVER_FRAME = 4 * 1024 * 1024;
 const INPUT_TRANSCRIPT_GRACE_MS = 400;
+const SEARCH_TIMEOUT_MS = 6_000; // Leave room for the API's 4.5 s provider deadline and auth.
+const MAX_SEARCH_RESPONSE_BYTES = 32 * 1024;
+const MAX_PENDING_SEARCHES = 2;
+const MAX_TOOLS_PER_FRAME = 8;
+const RECENT_TOOL_IDS = 64;
+const SEARCH_UNAVAILABLE = { error: 'search_unavailable' };
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+async function readSearchResponse(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.ok || !response.body || signal.aborted || Number(response.headers.get('content-length')) > MAX_SEARCH_RESPONSE_BYTES) {
+    void response.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let bytes = 0, json = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return null;
+      if (done) return JSON.parse(json + decoder.decode());
+      bytes += value.byteLength;
+      if (bytes > MAX_SEARCH_RESPONSE_BYTES) return null;
+      json += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
+async function fetchWebSearch(query: string, signal: AbortSignal) {
+  const response = await fetch('/api/search/live', {
+    method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, language: /\p{Script=Arabic}/u.test(query) ? 'ar' : 'en' }),
+  });
+  const payload = record(await readSearchResponse(response, signal));
+  if (!payload || !(payload.answer === null || typeof payload.answer === 'string') ||
+      !Array.isArray(payload.items) || payload.items.length > 5) return SEARCH_UNAVAILABLE;
+  const items = payload.items.flatMap(raw => {
+    const item = record(raw);
+    if (typeof item?.title !== 'string' || typeof item.snippet !== 'string' || typeof item.link !== 'string') return [];
+    const date = item.date === null ? null : typeof item.date === 'string' ? item.date.slice(0, 64) : undefined;
+    return [{ title: item.title.slice(0, 160), snippet: item.snippet.slice(0, 480), link: item.link.slice(0, 1024), ...(date === undefined ? {} : { date }) }];
+  });
+  return { answer: payload.answer?.slice(0, 640) ?? null, items };
+}
 
 export type GeminiLiveClientOptions = {
   context: AudioContext;
@@ -16,6 +71,7 @@ export type GeminiLiveClientOptions = {
   output?: AudioNode;
   token: string;
   model: string;
+  searchEnabled?: boolean;
   onInput: (nextFull: string) => void;
   onOutput: (nextFull: string) => void;
   onSpeaking: (speaking: boolean) => void;
@@ -32,7 +88,15 @@ type ServerContent = {
   turnComplete?: boolean;
   interactionStatus?: string;
 };
-type ServerMessage = { setupComplete?: object; error?: unknown; serverContent?: ServerContent };
+type ServerMessage = {
+  setupComplete?: object;
+  error?: unknown;
+  serverContent?: ServerContent;
+  toolCall?: { functionCalls?: unknown };
+  toolCallCancellation?: { ids?: unknown };
+};
+
+type PendingSearch = { abort: AbortController; timer: ReturnType<typeof setTimeout> };
 
 type Turn = {
   input: string; output: string; audio: number;
@@ -58,6 +122,8 @@ export class GeminiLiveClient {
   private sentInput = false;
   private turn = newTurn();
   private readonly pendingTurns = new Set<Turn>();
+  private readonly pendingSearches = new Map<string, PendingSearch>();
+  private readonly recentToolIds = new Set<string>();
   private awaitingInput?: { turn: Turn; timer: ReturnType<typeof setTimeout> };
 
   constructor({ token, ...options }: GeminiLiveClientOptions) {
@@ -160,8 +226,61 @@ export class GeminiLiveClient {
         this.markReady();
       }
       if (this.state === 'ready' && message.serverContent) this.receiveContent(message.serverContent);
+      if (this.state === 'ready' && this.options.searchEnabled === true) {
+        this.receiveTools(message.toolCall?.functionCalls, message.toolCallCancellation?.ids);
+      }
     } catch { this.fail(); }
   };
+
+  private receiveTools(calls: unknown, cancellations: unknown) {
+    if (Array.isArray(cancellations)) {
+      // Check each pending call rather than iterating provider-supplied IDs as work.
+      for (const id of this.pendingSearches.keys()) {
+        if (cancellations.includes(id)) this.cancelSearch(id);
+      }
+    }
+    if (!Array.isArray(calls)) return;
+    if (calls.length > MAX_TOOLS_PER_FRAME) { this.fail(); return; }
+    for (const value of calls) {
+      if (this.state !== 'ready') return;
+      const call = record(value);
+      const id = call?.id, name = call?.name;
+      if (typeof id !== 'string' || !id || id.length > 128 || typeof name !== 'string' ||
+          !/^[a-zA-Z_][\w.:-]{0,127}$/.test(name) || this.pendingSearches.has(id) || this.recentToolIds.has(id)) continue;
+      this.recentToolIds.add(id);
+      if (this.recentToolIds.size > RECENT_TOOL_IDS) this.recentToolIds.delete(this.recentToolIds.values().next().value!);
+      if (Array.isArray(cancellations) && cancellations.includes(id)) continue;
+
+      const input = record(call?.args)?.query;
+      const query = typeof input === 'string' && input.length <= 1000 ? input.trim() : '';
+      if (name !== 'web_search' || this.pendingSearches.size >= MAX_PENDING_SEARCHES || !query ||
+          [...query].length > 500 || /[\u0000-\u001f\u007f]/.test(query) || isPrivateSpeech(query)) {
+        this.sendToolResponse(id, name, SEARCH_UNAVAILABLE);
+        continue;
+      }
+      const abort = new AbortController();
+      const finish = (response: object) => {
+        if (this.pendingSearches.get(id)?.abort !== abort) return; // Canceled, completed, or replaced.
+        this.cancelSearch(id);
+        this.sendToolResponse(id, name, response);
+      };
+      const timer = setTimeout(() => finish(SEARCH_UNAVAILABLE), SEARCH_TIMEOUT_MS);
+      this.pendingSearches.set(id, { abort, timer });
+      void fetchWebSearch(query, abort.signal).then(finish, () => finish(SEARCH_UNAVAILABLE));
+    }
+  }
+
+  private sendToolResponse(id: string, name: string, response: object) {
+    if (this.state === 'ready') this.send({ toolResponse: { functionResponses: [{ id, name, response }] } });
+  }
+
+  private cancelSearch(id: string) {
+    const pending = this.pendingSearches.get(id);
+    if (!pending) return;
+    this.pendingSearches.delete(id);
+    clearTimeout(pending.timer);
+    pending.abort.abort();
+  }
 
   private receiveContent(content: ServerContent) {
     const turn = this.turn;
@@ -263,6 +382,8 @@ export class GeminiLiveClient {
     this.micActive = this.sentInput = false;
     this.resampler.reset();
     this.abort.abort();
+    for (const id of this.pendingSearches.keys()) this.cancelSearch(id);
+    this.recentToolIds.clear();
     clearTimeout(this.setupTimer);
     this.setupTimer = undefined;
     this.settleStart?.reject(new Error('Gemini Live did not become ready.'));
