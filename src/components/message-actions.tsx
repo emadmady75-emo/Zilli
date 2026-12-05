@@ -3,6 +3,7 @@ import { CornerUpLeft, SmilePlus } from 'lucide-react';
 import { reactions, type Reaction } from '@/lib/timeline/reactions';
 import type { Language } from '@/lib/preferences';
 import { MessageListenButton, type ListenControl } from './message-listen';
+import { MessageCopyButton } from './message-copy';
 
 const emojiNames={
   en:{'❤️':'Heart','😂':'Laugh','🌹':'Rose','🔥':'Fire','👍':'Thumbs up','😮':'Surprised','😢':'Sad'},
@@ -17,8 +18,8 @@ export const messageActionCopy={
 const triggerId=(id:string)=>`reaction-trigger-${id}`;
 const pickerId=(id:string)=>`reaction-picker-${id}`;
 
-export function MessageActions({id,language,open,onToggle,onReply,replyDisabled,replyUnavailable,listen}:{
-  id:string;language:Language;open:boolean;onToggle:()=>void;onReply:()=>void;replyDisabled:boolean;replyUnavailable:boolean;listen?:ListenControl;
+export function MessageActions({id,language,open,onToggle,onReply,replyDisabled,replyUnavailable,listen,copyText}:{
+  id:string;language:Language;open:boolean;onToggle:()=>void;onReply:()=>void;replyDisabled:boolean;replyUnavailable:boolean;listen?:ListenControl;copyText?:string;
 }) {
   const copy=messageActionCopy[language];
   const replyLabel=replyUnavailable?copy.replyUnavailable:copy.reply;
@@ -28,6 +29,7 @@ export function MessageActions({id,language,open,onToggle,onReply,replyDisabled,
       onKeyDown={event=>{if(open&&event.key==='Escape'){event.preventDefault();onToggle();}}}><SmilePlus size={16} aria-hidden="true"/></button>
     <button className="message-reply-trigger" type="button" aria-label={replyLabel} title={replyLabel} disabled={replyDisabled||replyUnavailable} onClick={onReply}><CornerUpLeft size={16} aria-hidden="true"/></button>
     {listen&&<MessageListenButton language={language} {...listen}/>}
+    {copyText&&<MessageCopyButton key={copyText} language={language} text={copyText}/>}
   </div>;
 }
 

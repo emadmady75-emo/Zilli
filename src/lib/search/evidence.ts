@@ -17,5 +17,5 @@ export function searchEvidence(query:string,result:SearchResult) {
   const evidence={answerBox:citedCard(result.answerBox),knowledgeGraph:citedCard(result.knowledgeGraph),organic:result.organic};
   if (!sources.size) return null;
   const json=JSON.stringify(evidence).replace(/[<>&\u2028\u2029]/g,char=>`\\u${char.charCodeAt(0).toString(16).padStart(4,'0')}`);
-  return {content:`${query}\n\n<live_web_search_results query="${escapeAttribute(query)}">\n${json}\n</live_web_search_results>`,sources:[...sources.values()]};
+  return {query,json,content:`${query}\n\n<live_web_search_results query="${escapeAttribute(query)}">\n${json}\n</live_web_search_results>`,sources:[...sources.values()]};
 }

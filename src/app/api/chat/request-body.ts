@@ -1,5 +1,5 @@
 const textFields=['mode','content','messageId','retryMessageId','replyToMessageId','timezone','timeZone','clientIsoTime','channel','callId'] as const;
-type ChatBody=Partial<Record<(typeof textFields)[number],unknown>>;
+type ChatBody=Partial<Record<(typeof textFields)[number] | 'voiceNote',unknown>>;
 const fileLimit=10*1024*1024;
 const fileCount=3;
 class LimitExceeded extends Error {}

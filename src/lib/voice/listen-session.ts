@@ -6,13 +6,14 @@ export type MessageListenInput = {
   language: Language;
   companionGender: Gender;
   voicePreset: string;
+  pausable?: boolean;
 };
-export type MessageListenPhase = 'loading' | 'playing' | 'retry' | 'failed';
-export type MessageListenState = {messageId: string; phase: MessageListenPhase} | null;
+export type MessageListenPhase = 'loading' | 'playing' | 'paused' | 'retry' | 'failed';
+export type MessageListenState = {messageId: string; phase: MessageListenPhase; duration?: number; canPause?: boolean} | null;
 
 type SpeechCallbacks = {start: () => void; end: () => void; fail: () => void};
 type ListenOptions = {
-  audio: Pick<HTMLAudioElement, 'src' | 'play' | 'pause' | 'removeAttribute' | 'load' | 'onended' | 'onerror'>;
+  audio: Pick<HTMLAudioElement, 'src' | 'play' | 'pause' | 'removeAttribute' | 'load' | 'onended' | 'onerror' | 'onloadedmetadata' | 'currentSrc' | 'duration' | 'readyState'>;
   onState: (state: MessageListenState) => void;
   render?: typeof requestMessageListenAudio;
   speak?: (input: MessageListenInput, callbacks: SpeechCallbacks) => (() => void) | null;
@@ -62,6 +63,7 @@ type Attempt = {
   signal: AbortController;
   cancelSpeech?: () => void;
   phase: MessageListenPhase;
+  duration?: number;
   retry?: 'audio' | 'browser';
 };
 
@@ -75,6 +77,7 @@ export function createMessageListenSession({
   function clearAudio() {
     audio.onended = null;
     audio.onerror = null;
+    audio.onloadedmetadata = null;
     audio.pause();
     if (audio.src) {audio.removeAttribute('src'); audio.load();}
   }
@@ -89,7 +92,8 @@ export function createMessageListenSession({
   function update(attempt: Attempt, phase: MessageListenPhase) {
     if (active !== attempt) return;
     attempt.phase = phase;
-    onState({messageId: attempt.input.messageId, phase});
+    onState({messageId: attempt.input.messageId, phase, ...(attempt.duration===undefined?{}:{duration:attempt.duration}),
+      ...(attempt.input.pausable&&audio.src===cache.get(attempt.key)?{canPause:true}:{})});
   }
   function remove(key: string) {
     const url = cache.get(key);
@@ -102,6 +106,7 @@ export function createMessageListenSession({
   }
   function browserSpeech(attempt: Attempt) {
     if (active !== attempt) return;
+    attempt.duration = undefined; // Browser speech does not report its total duration.
     clearAudio();
     let finished = false;
     let cancelOutput: (() => void) | null | undefined;
@@ -138,7 +143,14 @@ export function createMessageListenSession({
   }
   function play(attempt: Attempt, url: string) {
     if (active !== attempt) return;
-    audio.src = url;
+    if (audio.src!==url) audio.src = url;
+    audio.onloadedmetadata = () => {
+      if (active!==attempt || audio.currentSrc!==url || audio.readyState<1) return;
+      if (Number.isFinite(audio.duration) && audio.duration>0) {
+        attempt.duration=audio.duration;
+        update(attempt,attempt.phase);
+      }
+    };
     audio.onended = () => {if (active === attempt && audio.src === url) stop();};
     function unavailable(error?: unknown) {
       if (active !== attempt || audio.src !== url) return;
@@ -184,6 +196,11 @@ export function createMessageListenSession({
     if (!input.text) return;
     const key = `${input.messageId}:${input.voicePreset}:${input.language}`;
     const previous = active?.key === key ? active : undefined;
+    const available=previous&&input.pausable?cache.get(key):undefined;
+    if (previous && available && audio.src===available) {
+      if (previous.phase==='playing') {audio.pause();update(previous,'paused');return;}
+      if (previous.phase==='paused') {update(previous,'loading');play(previous,available);return;}
+    }
     if (previous?.phase === 'loading' || previous?.phase === 'playing') {stop(); return;}
     const retry = previous?.phase === 'retry' ? previous.retry : undefined;
     stop(false);

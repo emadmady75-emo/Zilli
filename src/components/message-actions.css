@@ -11,7 +11,7 @@
 [dir=rtl] .message-reply-trigger svg { transform:scaleX(-1); }
 @media (hover:hover) and (pointer:fine) {
   .message-actions { opacity:0;transition:opacity .14s ease; }
-  .message-thread:hover .message-actions,.message-thread:focus-within .message-actions,.message-actions[data-open=true],.message-actions[data-listening=true] { opacity:1; }
+  .message-thread:hover .message-actions,.message-thread:focus-within .message-actions,.message-actions[data-open=true],.message-actions[data-listening=true],.message-actions:has(.message-copy-trigger[data-copied=true]) { opacity:1; }
 }
 @media (pointer:coarse) { .message-actions > button { inline-size:42px;block-size:42px; } }
 .message-listen-trigger[data-listen-phase=playing],.message-listen-trigger[data-listen-phase=retry] { background:var(--wash);box-shadow:inset 0 0 0 1px var(--border); }

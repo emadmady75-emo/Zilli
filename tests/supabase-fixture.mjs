@@ -13,7 +13,7 @@ const allowedRpc = new Set(['complete_onboarding','has_privacy_pin','save_compan
 const readOnlyRpc = new Set(['has_privacy_pin','get_passkey','vault_recall','get_memory_mirror','pulse_status']);
 for (const name of ['get_memory_mirror','update_memory_mirror','get_memory_vault_titles','pulse_status','pulse_subscribe','pulse_unsubscribe','pulse_test']) allowedRpc.add(name);
 for (const name of ['soul_export','soul_import','list_messages','get_message_upload','prepare_visual_memory','list_visual_memories','delete_visual_memory','browse_visual_memories']) allowedRpc.add(name);
-for (const name of ['begin_voice_chat','finish_voice_chat','prepare_voice_summary','begin_chat_reply','finish_chat_reaction','toggle_message_reaction']) allowedRpc.add(name);
+for (const name of ['begin_voice_chat','finish_voice_chat','prepare_voice_summary','begin_chat_reply','finish_chat_reaction','toggle_message_reaction','begin_chat_note','finish_chat_note']) allowedRpc.add(name);
 for (const name of ['list_messages','get_message_upload','list_visual_memories','browse_visual_memories']) readOnlyRpc.add(name);
 const serviceFns={
   '/rest/v1/rpc/commit_visual_memory':['commit_visual_memory',['p_user_id','p_revision','p_message_id','p_attachment_id','p_title','p_summary']],
@@ -78,6 +78,8 @@ export async function fixture({ dataDir, jsonPath } = {}) {
     }
     const {rows:[{ready:casting}]}=await db.query("select to_regprocedure('public.save_companion(text,text,text,text,text,text,jsonb,boolean,text)') is not null ready");
     if(!casting) await db.exec(await readFile(new URL('../supabase/migrations/017_voice_casting.sql',import.meta.url),'utf8'));
+    const {rows:[{ready:notes}]}=await db.query("select to_regprocedure('public.finish_chat_note(uuid,text,text,text,boolean,jsonb)') is not null ready");
+    if(!notes) await db.exec(await readFile(new URL('../supabase/migrations/018_message_voice_notes.sql',import.meta.url),'utf8'));
     const upgraded=snapshot && await restoreSnapshot(db,snapshot);
     await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${uid}',false), set_config('request.jwt.claim.session_id','${sid}',false);`);
     if (jsonPath && (!snapshot || upgraded)) await writeSnapshot(db,jsonPath);
@@ -148,10 +150,15 @@ export async function fixture({ dataDir, jsonPath } = {}) {
       const table=path.split('/').at(-1), select=u.searchParams.get('select');
       const single=(req.headers.accept ?? '').includes('application/vnd.pgrst.object');
       if (method==='GET' && ['user_profiles','companion_settings','messages'].includes(table) && selection.test(select)) {
-        const limit=u.searchParams.get('limit')==='20'?20:100;
+        const requestedLimit=u.searchParams.get('limit');
+        const limit=requestedLimit && /^\d{1,3}$/.test(requestedLimit)?Math.min(Number(requestedLimit),100):100;
         const idFilter=table==='messages'?u.searchParams.get('id'):null;
+        const roleFilter=table==='messages'?u.searchParams.get('role'):null;
         if (idFilter!==null && !/^eq\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(idFilter)) return result({message:'Unsupported message id filter'},400);
-        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${idFilter?' and id=$1::uuid':''}${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`,idFilter?[idFilter.slice(3)]:[]);
+        if (roleFilter!==null && !['eq.user','eq.assistant'].includes(roleFilter)) return result({message:'Unsupported message role filter'},400);
+        const params=idFilter?[idFilter.slice(3)]:[];
+        const roleWhere=roleFilter?` and role=$${params.push(roleFilter.slice(3))}`:'';
+        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${idFilter?' and id=$1::uuid':''}${roleWhere}${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`,params);
         if (single && rows.length!==1) return result({message:'No row',details:'The result contains 0 rows',code:'PGRST116'},406);
         return result(single ? rows[0] : rows);
       }

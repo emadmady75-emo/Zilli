@@ -6,15 +6,18 @@ export type ChatSubmission={
   messageId?:string;
   replyToMessageId?:string;
   files?:File[];
+  voiceNote?:boolean;
 };
 
-export function chatRequest({mode,content,messageId,replyToMessageId,files}:ChatSubmission):Pick<RequestInit,'headers'|'body'> {
+export function chatRequest({mode,content,messageId,replyToMessageId,files,voiceNote}:ChatSubmission):Pick<RequestInit,'headers'|'body'> {
   const fields={
     mode,content,messageId:mode==='message'?messageId:undefined,retryMessageId:mode==='retry'?messageId:undefined,
     replyToMessageId:mode==='message'?replyToMessageId:undefined,
     timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Africa/Cairo',clientIsoTime:new Date().toISOString(),
   };
-  if (!files?.length) return {headers:{'Content-Type':'application/json'},body:JSON.stringify(fields)};
+  const marked=mode==='message'&&voiceNote===true;
+  if (marked&&files?.length) throw new TypeError('Voice notes use JSON without attachments');
+  if (!files?.length) return {headers:{'Content-Type':'application/json'},body:JSON.stringify(marked?{...fields,voiceNote:true}:fields)};
   const body=new FormData();
   for (const [key,value] of Object.entries(fields)) if (value!==undefined) body.set(key,value);
   for (const file of files) body.append('files',file);

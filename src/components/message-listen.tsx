@@ -8,7 +8,7 @@ export const messageListenCopy = {
   ar: {listen:'اسمعها', loading:'إلغاء تحميل الصوت', stop:'وقّف الصوت', retry:'اضغط لتشغيل الصوت', failed:'ما قدرناش نشغّل الرسالة دي. جرّب تاني.'},
 };
 
-type ListenControl = {phase?: MessageListenPhase; disabled: boolean; reducedMotion?: boolean; onClick: () => void};
+type ListenControl = {phase?: MessageListenPhase; disabled: boolean; reducedMotion?: boolean; canPause?:boolean; onClick: () => void};
 export type { ListenControl };
 
 export function MessageListenButton({language, phase, disabled, reducedMotion, onClick}: ListenControl & {language: Language}) {

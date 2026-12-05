@@ -83,6 +83,27 @@ test('a replay of the same message, voice and language skips synthesis and plays
   assert.equal(f.requests.length, 3);
 });
 
+test('a voice note pauses and resumes from its existing audio without another synthesis', async () => {
+  const f=fixture(),note=clip('m1',{pausable:true});
+  f.output.toggle(note);
+  await flush();
+  assert.equal(f.states.at(-1).canPause,true);
+  f.audio.currentTime=1.5;
+  f.output.toggle(note);
+  assert.equal(f.states.at(-1).phase,'paused');
+  assert.equal(f.audio.src,'blob:test/1');
+  assert.equal(f.audio.paused,true);
+  f.output.toggle(note);
+  await flush();
+  assert.equal(f.states.at(-1).phase,'playing');
+  assert.equal(f.audio.currentTime,1.5);
+  assert.equal(f.requests.length,1);
+  f.output.toggle(clip('m2'));
+  await flush();
+  assert.equal(f.states.at(-1).messageId,'m2');
+  f.output.shutdown();
+});
+
 test('the listen POST preserves audio MIME and sends no client-controlled voice name or preset', async () => {
   const signal = new AbortController().signal;
   const audio = await requestMessageListenAudio(clip('m1', {language:'ar'}), signal, async (url, options) => {

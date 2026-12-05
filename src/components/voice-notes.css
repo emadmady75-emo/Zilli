@@ -1,0 +1,24 @@
+.compose .voice-note-recording { display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 10px;min-inline-size:0; }
+.voice-note-recording .voice-note-cancel,.voice-note-recording .send { grid-row:1 / span 2;flex:none; }
+.voice-note-recording .send { grid-column:3; }
+.voice-note-indicator { grid-column:2;min-inline-size:0;display:flex;align-items:center;gap:8px; }
+.voice-note-recording-status { grid-column:2;font-size:.75rem;line-height:1.15;color:var(--muted);overflow-wrap:anywhere; }
+.voice-note-dot { inline-size:8px;block-size:8px;flex:none;border-radius:50%;background:var(--muted); }
+.voice-note-recording[data-active=true] .voice-note-dot { background:var(--danger); }
+.voice-note-wave { min-inline-size:0;flex:1;display:flex;direction:ltr;align-items:center;justify-content:center;gap:clamp(1px,1vw,3px);block-size:24px;overflow:hidden;color:var(--accent); }
+.voice-note-wave i { flex:0 1 3px;min-inline-size:1px;block-size:var(--bar-height);border-radius:999px;background:currentColor;opacity:.48; }
+.voice-note-time { flex:none;color:var(--muted);font-size:.76rem;font-variant-numeric:tabular-nums;white-space:nowrap; }
+.voice-note-player { min-inline-size:0; }
+.voice-note-playback { display:flex;align-items:center;gap:8px;min-inline-size:0;min-block-size:44px; }
+.voice-note-playback .voice-note-wave { min-inline-size:32px; }
+.voice-note-play { flex:none;display:grid;place-items:center;inline-size:44px;block-size:44px;border-radius:50%;color:var(--accent-ink);background:var(--accent); }
+.voice-note-transcript-toggle { display:block;min-block-size:36px;color:var(--accent);font-size:.76rem;text-align:start;text-decoration:underline;text-underline-offset:2px; }
+.message .voice-note-tag { display:flex;align-items:center;gap:4px;margin-block:2px;color:var(--accent); }
+@media (pointer:coarse) { .voice-note-transcript-toggle { min-block-size:44px; } }
+@media (prefers-reduced-motion:no-preference) {
+  .voice-note-recording[data-active=true]:not([data-reduced-motion=true]) .voice-note-dot { animation:voice-note-pulse 1s ease-in-out infinite alternate; }
+  .voice-note-wave[data-active=true]:not([data-reduced-motion=true]) i { animation:voice-note-bars .8s var(--bar-delay) ease-in-out infinite alternate;opacity:.82; }
+  .voice-note-player[data-phase=loading]:not([data-reduced-motion=true]) .voice-note-play svg { animation:message-listen-spin .85s linear infinite; }
+}
+@keyframes voice-note-pulse { to { opacity:.5;transform:scale(.75); } }
+@keyframes voice-note-bars { from { transform:scaleY(.45); } to { transform:scaleY(1); } }

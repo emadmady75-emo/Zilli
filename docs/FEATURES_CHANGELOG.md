@@ -1,6 +1,6 @@
 # Zilli — سجلّ ميزات المنتج | Product Feature Changelog
 
-**Sprint 1–8.6 · سجلّ حيّ / Living changelog**
+**Sprint 1–9B · سجلّ حيّ / Living changelog**
 
 Zilli مساحة للدردشة والمكالمات بالعربي المصري: تفتكر اللي يهمّك، وتديك تحكّم في اللي بتفتكره وفي طريقة الكلام معاك.
 
@@ -35,7 +35,9 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 - **بحلول Sprint 6؛ لا رقم إطلاق أدق في Git — الردود المبنية على المصادر.** يقدر Zilli، عند تهيئة Gemini، يرد على بعض الأسئلة عن معلومات حديثة بالاستناد إلى Google Search ومصادره. وقارئ الروابط يقرأ مقتطفات نصّية محدودة من الصفحات العامة؛ التطبيق لا يخمّن المحتوى الغائب، ولا يضيف نص صفحات الويب أو نتائج البحث للذاكرة طويلة الأجل. [اختبارات البحث](../tests/waterfall.test.mjs) · [اختبارات قارئ الروابط](../tests/url-reader.test.mjs). **EN:** Configured search grounding and a bounded public-link reader; retrieved web content stays out of long-term memory.
 - **Sprint 8 — تفاعلات من الطرفين وردّ باقتباس.** أضف أو أزل تفاعل إيموجي، وقد يرد ظلّك بتفاعل على بعض رسائلك النصية. اختَر رسالة للرد عليها ويظهر مقتطف منها مع الرد؛ ويمكن الرجوع للأصل إذا كان محمّلًا. **EN:** Two-way emoji reactions and contextual quote replies, persisted in the timeline.
 - **Sprint 8.7 — إعادة محاولة البحث بدون تكرار الرسالة.** لو Gemini رجّع حدّ استخدام للبحث، يتجرّب نموذج Gemini الثاني مع البحث. لو الاتنين فشلوا تبقى الرسالة محفوظة، ويظهر سبب واضح وزر إعادة المحاولة. ظلّك لا يعتمد على اعتذارات قديمة ليحدّد قدرته الحالية على البحث. **EN:** Model failover on grounding quota errors, a retryable saved message, and prompt instructions tied to tools actually available.
-- **Sprint 9A — بحث بديل مع المصادر.** يدعم Zilli مسار Serper للبحث في الشات وفي مكالمات Gemini Live، من غير إرسال سجل الدردشة إلى Serper. النتائج بتظهر كمصادر أسفل الرد النصّي عند نجاح البحث. التحقق الحي من Serper متوقف حاليًا لأن المفتاح المحلي رجّع `403`. **EN:** Serper search fallback and cited chat results; live provider acceptance is blocked by HTTP 403.
+- **Sprint 9A — بحث بديل مع المصادر.** يدعم Zilli مسار Serper للبحث في الشات وفي مكالمات Gemini Live من غير إرسال سجل الدردشة إلى Serper. **EN:** Serper fallback in chat and Gemini Live, with source links in chat.
+- **Sprint 9B — البحث يفهم سؤال المتابعة.** مع تهيئة Serper، يقدر النموذج يصيغ سؤال مستقل من السياق («طيب عايز سعره في بنك مصر بس») ويبحث بحد أقصى طلبين لكل دور. الرد ومصادره بيظهروا بعد إعادة فتح الشات. ردود Google Grounding وحدها تفضل خاصة بالجلسة. **EN:** Native search-tool calls, standalone follow-up queries, a two-request limit, persisted Serper answers and sources, and isolated fallback for unsupported models.
+- **Sprint 9B — نسخ بضغطة.** انسخ نص رد ظلّك أو ملخص المكالمة من غير رموز داخلية، ويظهر تأكيد «تم النسخ». **EN:** One-tap clean text copy with a visible confirmation.
 
 ## ٤. من الكتابة للمكالمة | From typing to talking
 
@@ -44,6 +46,8 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 - **Sprint 8.5 — صوت هجين مع Gemini Live.** عند تفعيل الميزة في النشر، يتصل المتصفح بـGemini Live بتفويض قصير الأجل للاستخدام مرة واحدة ويرسل الصوت مباشرة عند عدم الكتم. يُحفظ كل تبادل مكتمل كنص؛ وإذا لم يتوفر Live أو انقطع، يرجع Zilli لمسار Whisper والنطق الكلاسيكي من غير ما يبدأ مكالمة جديدة أو يقطع سجلها وملخّصها. ممكن تحتاج تعيد جملة ما اكتملتش وقت التحويل. **EN:** Opt-in, realtime Gemini Live with same-call classic fallback, completed transcripts and retained summary continuity.
 - **Sprint 8.6 · تحقّق محلي — مكالمة أنسب للموبايل.** يطلب التطبيق إبقاء الشاشة مستيقظة أثناء المكالمة حيثما يدعم المتصفح ذلك، ويعيد المحاولة عند العودة ويحرّر القفل عند الإنهاء؛ ويحاول استئناف تشغيل الصوت بعد فتح الشاشة. تبديل «سبيكر / وضع خاص» يعتمد على مخارج الصوت المتاحة في المتصفح؛ على iOS، الوضع الهادئ لا يضمن التحويل الآلي إلى سماعة الأذن. إعادة استخدام بثّ الميكروفون داخل المكالمة، وفحص الإذن حيثما أمكن، وتلميح قابل للتوسيع لإعداد Safari تقلّل طلبات الإذن غير اللازمة. **EN:** Supported-browser wake lock and playback recovery, Speaker/Private controls, reuse of the active mic stream, and permission guidance. Private on iOS is a quieter mode, not guaranteed hardware routing.
 - **Sprint 9A — «صوت ظلّك» و«اسمعها».** اختَر صوتًا من ثلاثة أصوات للشخصية وجربه قبل الحفظ. شغّل رد ظلّك أو ملخص المكالمة من داخل المحادثة؛ إعادة تشغيل مقطع متاح في ذاكرة الجلسة لا تعيد طلب توليده، وتشغيل مقطع جديد يوقف السابق. **EN:** Voice casting and previews, in-chat playback for replies and call summaries, bounded session caching, and one active clip at a time.
+- **Sprint 9B — فويس نوت من الشات.** سجّل لحد 90 ثانية، وألغِ أو ابعت من نفس الشريط. المحادثة تحفظ النص مع شارة «فويس نوت»، مش التسجيل. **EN:** Inline recording with cancel, transcription, and a saved text transcript badge.
+- **Sprint 9B — فويس نوت مفاجئ من ظلّك.** رد قصير في لحظة مناسبة ممكن يظهر بصوت اختياري، بعد تسع رسائل على الأقل بين المقاطع. الصوت يتولّد فقط لما تضغط تشغيل، ويُعاد استخدام نسخة الجلسة. النص متاح، والميزة يمكن إيقافها من الإعدادات. **EN:** Optional, cooldown-limited surprise notes with expandable transcripts and no TTS until playback.
 
 ## ٥. تجربة عربية على الموبايل والكمبيوتر | Arabic-first across screens
 
@@ -67,7 +71,8 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 | 8.5 | `511cade` · [تفويض Live](../tests/voice-live-token.test.mjs) · [حفظ النصوص](../tests/voice-live-turn.test.mjs) · [العميل والمسار البديل](../tests/gemini-live-client.test.mjs) · بلا ترحيل جديد / No new migration |
 | 8.6 | [اختبار الموبايل](../tests/sprint86-mobile-browser.mjs) · [اختبار Wake Lock](../tests/voice-wake-lock.test.mjs) · No database migration required. |
 | 8.7 | `4ebf7f1` · [تجاوز حد البحث](../tests/waterfall.test.mjs) · [تبديل مسار الصوت وإعادة المحاولة](../tests/sprint7-browser.mjs) |
-| 9A | [اختيار صوت ظلّك `017`](../supabase/migrations/017_voice_casting.sql) · [توكن Gemini Live](../tests/voice-live-token.test.mjs) · لم يُطبّق الترحيل على الاستضافة / Hosted migration not applied. |
+| 9A | `ec6ca3c` · [اختيار صوت ظلّك `017`](../supabase/migrations/017_voice_casting.sql) · [توكن Gemini Live](../tests/voice-live-token.test.mjs) |
+| 9B | [ترحيل `018`](../supabase/migrations/018_message_voice_notes.sql) · [بحث الشات](../tests/chat-serper-route.test.mjs) · [حفظ الصوت والمصادر](../tests/message-voice-notes-sql.test.mjs) · [اختبار Chromium](../tests/sprint9b-chat-controls-browser.mjs) |
 
 ## حدود التحقق | Verification and release gates
 
@@ -75,5 +80,6 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 - **قبول 8.6 / Sprint 8.6 acceptance.** على تغييرات Sprint 8.6 المحلية فوق `511cade`، نجحت 65 حالة اختبار مستهدفة، و`tsc --noEmit`، و`npm run build`. نجحت حالات [الموبايل وسطح المكتب](../tests/sprint86-mobile-browser.mjs) الخمس في Chromium، ومنها صف عربي واحد بكلمة `Zilli`، مشهد مطوي عند الفتح، ومحرّر ومشبك وإرسال ظاهرون دون تمرير الصفحة. تحقّق [اختبار المكالمة](../tests/voice-client-browser.mjs) عند ‎390×844 من النص العربي، ووضع الصوت، وتوصيل Wake Lock بواجهات تجريبية. نجح كذلك [اختبار التطبيق المبني](../tests/browser.mjs). **EN:** 65 targeted tests, typecheck, build, five Chromium layout cases, a synthetic 390×844 call smoke test, and the bundled workspace regression passed. This is local verification, not physical Safari acceptance.
 - **قبول 9A / Sprint 9A checks.** نجح 138 اختبارًا مستهدفًا، وفحص TypeScript، والـbuild، واختبار المحادثة في Chromium بمزوّد تجريبي. رجّع `gemini-3.8-flash-lite-tts` ‏`200` وصوت WAV صالحًا عبر مسار Listen بصوت `Kore` في اختبار محلي مباشر. رجّع Serper ‏`403` دون نتائج. **EN:** 138 targeted tests, typecheck, build, and the Chromium chat regression passed. Live Gemini TTS WAV confirmed; Serper rejected the configured credential. Live search and physical Safari playback remain unverified.
 - **خارج هذا التحقق / Not verified here.** تشغيل الإشعارات المجدول، مصادقة البريد وعزل الملفات على الاستضافة، وسلوك الصوت والقفل والميكروفون على iPhone/Safari بوابات تحقق منفصلة. **EN:** Scheduled push, hosted Auth/storage, and physical Safari acceptance remain separate gates.
+- **قبول 9B / Sprint 9B checks.** نجح محليًا 121 اختبارًا مستهدفًا، وفحص TypeScript، وبناء الإنتاج، واختبار Chromium بميكروفون وصوت تجريبيين. اختبار Serper المباشر بالمفتاح المحلي رجّع `403`، لذلك نجاح البحث الحي غير مثبت. الترحيل `018` مختبر محليًا ولم يُطبّق على الاستضافة. **EN:** 121 targeted tests, typecheck, production build and offline Chromium passed. Local Serper returned 403; hosted migration and device testing are pending.
 
 **صيانة السجل / Maintenance:** أضف الميزة تحت ركيزتها، واربطها بترحيل أو commit أو اختبار، وسجّل نتيجة التحقق مع الإصدار والبيئة. لو رقم إطلاق ميزة غير ثابت، اكتب «بحلول Sprint …» بدل التخمين. **EN:** Add a pillar entry, an evidence anchor and the exact verification scope; use “by Sprint …” when the first release is unknown.

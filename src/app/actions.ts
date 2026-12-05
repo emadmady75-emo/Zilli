@@ -79,10 +79,10 @@ export async function finishOnboarding(c: Companion, prefs: Preferences, pin: st
 }
 
 export async function saveCompanion(c: CompanionWithPersonality): Promise<Result> {
-  if (!validCompanion(c) || !genders.includes(c.userGender) || !validPersonalityTuner(c.personalityTuner) || typeof c.reducedMotion!=='boolean') return { status: 'invalid' };
+  if (!validCompanion(c) || !genders.includes(c.userGender) || !validPersonalityTuner(c.personalityTuner) || typeof c.reducedMotion!=='boolean' || typeof c.surpriseVoiceNotes!=='boolean') return { status: 'invalid' };
   if (c.voicePreset != null && !findVoicePreset(c.gender,c.voicePreset)) return {status:'invalid'};
   const { db } = await workspaceSession();
-  const { error } = await db.rpc('save_companion', {...companionArgs(c),p_personality_tuner:c.personalityTuner,p_reduced_motion:c.reducedMotion,p_voice_preset:c.voicePreset??null});
+  const { error } = await db.rpc('save_companion', {...companionArgs(c),p_personality_tuner:c.personalityTuner,p_reduced_motion:c.reducedMotion,p_voice_preset:c.voicePreset??null,p_surprise_voice_notes:c.surpriseVoiceNotes});
   return { status: error ? 'failed' : 'ok' };
 }
 

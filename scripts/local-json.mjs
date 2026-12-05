@@ -30,13 +30,13 @@ export async function restoreSnapshot(db,data) {
     upgraded=true;
     return {...row,user_gender:'male'};
   });
-  const companionDefaults={personality_tuner:{mood:45,honesty:65,replyLength:45},reduced_motion:false,voice_preset:null};
+  const companionDefaults={personality_tuner:{mood:45,honesty:65,replyLength:45},reduced_motion:false,voice_preset:null,surprise_voice_notes:true};
   const companions=data.tables['public.companion_settings'].map(row=>{
     if (Object.keys(companionDefaults).every(key=>Object.hasOwn(row,key))) return row;
     upgraded=true;
     return {...companionDefaults,...row};
   });
-  const messageDefaults={attachments:[],user_reaction:null,companion_reaction:null,reply_to_message_id:null,reply_to_preview:null};
+  const messageDefaults={attachments:[],user_reaction:null,companion_reaction:null,reply_to_message_id:null,reply_to_preview:null,voice_note:false,search_sources:[]};
   const messages=data.tables['public.messages'].map(row=>{
     if(Object.keys(messageDefaults).every(key=>Object.hasOwn(row,key))) return row;
     upgraded=true;

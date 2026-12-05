@@ -26,12 +26,28 @@ function validPayload(value:unknown):value is {schemaVersion:1;app:'Zilli';expor
   return object(p)&&text(p.nickname,120,1)&&inSet(p.preferred_language,'ar','en')&&inSet(p.preferred_theme,'light','dark')&&inSet(p.user_gender,'male','female')
     &&object(c)&&text(c.companion_name,120,1)&&inSet(c.companion_gender,'male','female')&&inSet(c.avatar_preset,...(c.companion_gender==='male'?['mared_classic','mared_echo']:['nour_classic','nour_echo']))&&inSet(c.aura_color,'#6366F1','#10B981','#F59E0B','#F43F5E')&&timestamp(c.updated_at)
     &&(c.voice_preset==null||!!findVoicePreset(c.companion_gender==='male'?'male':'female',c.voice_preset))
+    &&(c.surprise_voice_notes===undefined||typeof c.surprise_voice_notes==='boolean')
     &&object(i)&&text(i.bio_summary,24_000)&&text(i.vibe_style,4_000)&&inSet(i.life_pace,'calm','balanced','fast')&&object(i.core_traits)&&preferences(i.preferences)&&timestamp(i.updated_at)
     &&rows(o,100_000,r=>text(r.topic,24_000,1)&&(r.context===null||text(r.context,24_000))&&inSet(r.status,'open','resolved')&&(r.follow_up_at===null||timestamp(r.follow_up_at))&&timestamp(r.updated_at))
     &&rows(b,100_000,r=>text(r.area,24_000,1)&&Number.isInteger(r.priority)&&Number(r.priority)>0&&Number(r.priority)<=2147483647&&typeof r.resolved==='boolean')
     &&rows(v,100_000,r=>text(r.title,24_000,1)&&text(r.content,100_000,1)&&preferences(r.tags))
     &&rows(m,200_000,r=>inSet(r.role,'user','assistant')&&text(r.content,8000)&&[...(r.content as string)].length<=4000&&text(r.mood_tag,1000)
-      &&validAttachments(r.attachments)&&(!!(r.content as string).trim()||(r.role==='user'&&r.content===''&&Array.isArray(r.attachments)&&r.attachments.length>0)));
+      &&validMessageMetadata(r)&&validAttachments(r.attachments)
+      &&(!!(r.content as string).trim()||(r.role==='user'&&r.content===''&&Array.isArray(r.attachments)&&r.attachments.length>0)));
+}
+
+function validMessageMetadata(row:Record<string,unknown>) {
+  if(row.voice_note!==undefined&&typeof row.voice_note!=='boolean')return false;
+  const value=row.search_sources;
+  if(value===undefined)return true;
+  if(!Array.isArray(value)||value.length>14)return false;
+  if(value.length&&(row.role!=='assistant'||row.voice_note===true))return false;
+  return value.every(source=>{
+    if(!object(source)||Object.keys(source).length!==2||typeof source.title!=='string'||typeof source.url!=='string')return false;
+    return source.title.trim().length>0&&[...source.title].length<=256&&!/[\u0000-\u001f\u007f-\u009f]/.test(source.title)
+      &&[...source.url].length<=1024&&!/[\s\u0000-\u001f\u007f-\u009f\\]/.test(source.url)
+      &&/^https:\/\/[a-z0-9][-a-z0-9.]*[a-z0-9.](?:[/?#]|$)/i.test(source.url);
+  });
 }
 
 function validAttachments(value:unknown) {

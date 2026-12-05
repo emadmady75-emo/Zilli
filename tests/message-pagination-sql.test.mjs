@@ -54,7 +54,7 @@ test('message page is owner-only, denies anonymous calls and rejects partial cur
   assert.deepEqual(await list(stamp,id(42)),{messages:[],nextCursor:null});
   const result=await list();
   assert.deepEqual(result.messages.map(m=>m.id),[id(90)]);
-  assert.deepEqual(Object.keys(result.messages[0]).sort(),['attachments','companion_reaction','content','created_at','id','mood_tag','reply_to_message_id','reply_to_preview','role','user_reaction']);
+  assert.deepEqual(Object.keys(result.messages[0]).sort(),['attachments','companion_reaction','content','created_at','id','mood_tag','reply_to_message_id','reply_to_preview','role','search_sources','user_reaction','voice_note']);
   assert.deepEqual(result.messages[0].attachments,[]);
   await assert.rejects(list(stamp,null),{code:'22023'});
   await assert.rejects(list(null,id(42)),{code:'22023'});

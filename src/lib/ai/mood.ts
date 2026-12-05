@@ -5,10 +5,12 @@ export type Mood = (typeof moods)[number];
 export const isMood = (v: unknown): v is Mood => moods.some(m=>m===v);
 const marker='[[MOOD:';
 const reactMarker='[[REACT:';
-const markers=[marker,reactMarker];
+const voiceNoteMarker='[[VOICE_NOTE]]';
+const markers=[marker,reactMarker,voiceNoteMarker];
 export type ReactionEvent={type:'reaction';reaction:Reaction};
-export async function* moodStream(source: AsyncIterable<string>): AsyncGenerator<{type:'mood';mood:Mood}|{type:'delta';text:string}|ReactionEvent> {
-  let buffer='', first=true, trimLeading=true, sawReaction=false;
+export type VoiceNoteEvent={type:'voice_note'};
+export async function* moodStream(source: AsyncIterable<string>): AsyncGenerator<{type:'mood';mood:Mood}|{type:'delta';text:string}|ReactionEvent|VoiceNoteEvent> {
+  let buffer='', first=true, trimLeading=true, sawReaction=false, sawVoiceNote=false;
   for await (const chunk of source) {
     buffer+=chunk;
     if (first) {
@@ -28,6 +30,11 @@ export async function* moodStream(source: AsyncIterable<string>): AsyncGenerator
       const start=Math.min(...markers.map(token=>{const index=buffer.indexOf(token);return index<0?Infinity:index;}));
       if (start!==Infinity) {
         if (start) { yield {type:'delta',text:buffer.slice(0,start)}; buffer=buffer.slice(start);trimLeading=false; }
+        if (buffer.startsWith(voiceNoteMarker)) {
+          if (trimLeading&&!sawVoiceNote) {sawVoiceNote=true;yield {type:'voice_note'};}
+          buffer=buffer.slice(voiceNoteMarker.length);
+          continue;
+        }
         const token=buffer.startsWith(reactMarker)?reactMarker:marker;
         const end=buffer.indexOf(']]',token.length);
         if (end<0) {if (buffer.length>128) throw new Error('Invalid control marker');break;}
@@ -39,7 +46,7 @@ export async function* moodStream(source: AsyncIterable<string>): AsyncGenerator
         buffer=buffer.slice(end+2);
         continue;
       }
-      let keep=Math.min(reactMarker.length-1,buffer.length);
+      let keep=Math.min(voiceNoteMarker.length-1,buffer.length);
       while (keep && !markers.some(token=>buffer.endsWith(token.slice(0,keep)))) keep--;
       const text=buffer.slice(0,buffer.length-keep);
       buffer=buffer.slice(buffer.length-keep);

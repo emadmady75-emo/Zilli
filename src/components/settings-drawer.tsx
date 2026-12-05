@@ -60,7 +60,7 @@ export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, previe
     e.preventDefault();setNotice(null);
     start(async () => {
       try {
-        const c = {...draft,nickname:draft.nickname.trim(),name:draft.name.trim(),personalityTuner:tuned,reducedMotion:draft.reducedMotion===true};
+        const c = {...draft,nickname:draft.nickname.trim(),name:draft.name.trim(),personalityTuner:tuned,reducedMotion:draft.reducedMotion===true,surpriseVoiceNotes:draft.surpriseVoiceNotes??true};
         const r = await saveCompanion(c);
         if (r.status === 'ok') { setDraft(c);onSave(c);setNotice('saved'); }
         else setNotice(r.status === 'invalid' ? 'invalid' : 'failed');
@@ -125,6 +125,10 @@ export function SettingsDrawer({ saved, hasPin, biometrics, onBio, close, previe
         <label className="tuner-motion"><input type="checkbox" name="reducedMotion" checked={draft.reducedMotion===true}
           aria-describedby={`${tunerId}-motion`} onChange={e=>update({...draft,reducedMotion:e.currentTarget.checked})}/>{tunerCopy.motion}</label>
         <p className="hint" id={`${tunerId}-motion`}>{tunerCopy.motionHint}</p>
+        <label className="tuner-motion"><input type="checkbox" name="surpriseVoiceNotes" checked={draft.surpriseVoiceNotes??true}
+          onChange={e=>update({...draft,surpriseVoiceNotes:e.currentTarget.checked})}/>
+          {language==='ar'?'فويس نوت مفاجئ من ظلّك':'Surprise voice notes from Zilli'}
+        </label>
       </fieldset>
       <button className="primary" disabled={pending}>{copy.save}</button>
     </form></section>

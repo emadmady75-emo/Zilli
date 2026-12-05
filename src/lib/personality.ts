@@ -3,7 +3,7 @@ import type { VoicePresetId } from './voice/voices.ts';
 
 export const personalityAxes = ['mood','honesty','replyLength'] as const;
 export type PersonalityTuner = Record<typeof personalityAxes[number],number>;
-export type CompanionWithPersonality = Companion & { personalityTuner?: PersonalityTuner; reducedMotion?: boolean; voicePreset?: VoicePresetId | null };
+export type CompanionWithPersonality = Companion & { personalityTuner?: PersonalityTuner; reducedMotion?: boolean; voicePreset?: VoicePresetId | null; surpriseVoiceNotes?: boolean };
 export const DEFAULT_PERSONALITY_TUNER: Readonly<PersonalityTuner> = Object.freeze({mood:45,honesty:65,replyLength:45});
 
 export function validPersonalityTuner(value: unknown): value is PersonalityTuner {

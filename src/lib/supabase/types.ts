@@ -6,16 +6,17 @@ import type { PersonalityTuner } from '@/lib/personality';
 import type { VisualMemoryRpcFunctions } from '@/lib/memory/visual';
 import type { Reaction } from '@/lib/timeline/reactions';
 import type { VoicePresetId } from '@/lib/voice/voices';
+import type { Source } from '@/lib/ai/live-search';
 
 type Table<Row, Insert = Partial<Row>, Update = Partial<Row>> = { Row: Row; Insert: Insert; Update: Update; Relationships: [] };
 type Rpc<Args, Returns> = { Args: Args; Returns: Returns };
 export type Profile = { user_id: string; nickname: string; user_gender: Gender; preferred_language: Language; preferred_theme: Theme; biometrics_enabled: boolean; onboarding_completed: boolean; created_at: string; updated_at: string };
-export type Settings = { user_id: string; companion_name: string; companion_gender: Gender; avatar_preset: Avatar; aura_color: Aura; personality_tuner:PersonalityTuner; reduced_motion:boolean; voice_preset:VoicePresetId|null; updated_at: string };
-export type Message = { id: string; role: 'user' | 'assistant'; content: string; mood_tag: string; created_at: string; attachments?:Attachment[]; user_reaction?:Reaction|null; companion_reaction?:Reaction|null; reply_to_message_id?:string|null; reply_to_preview?:string|null };
+export type Settings = { user_id: string; companion_name: string; companion_gender: Gender; avatar_preset: Avatar; aura_color: Aura; personality_tuner:PersonalityTuner; reduced_motion:boolean; voice_preset:VoicePresetId|null; surprise_voice_notes:boolean; updated_at: string };
+export type Message = { id: string; role: 'user' | 'assistant'; content: string; mood_tag: string; created_at: string; attachments?:Attachment[]; user_reaction?:Reaction|null; companion_reaction?:Reaction|null; reply_to_message_id?:string|null; reply_to_preview?:string|null; voice_note?:boolean; search_sources?:Source[] };
 type BeginChatArgs = {p_id:string;p_mode:'message'|'first_encounter'|'retry';p_content:string|null;p_message_id:string|null;p_attachments?:Attachment[]};
 type BeginChatResult = {status:'ok'|'busy'|'not_empty'|'nothing_to_retry'|'unauthorized'|'invalid';message?:Message|null};
 type FinishChatArgs = {p_id:string;p_content:string|null;p_mood:string|null};
-type ChatReactionResult = Message & {reacted_message_id?:string;companion_reaction_applied?:Reaction};
+export type ChatReactionResult = Message & {reacted_message_id?:string;companion_reaction_applied?:Reaction};
 export type MessageReactionResult = {id:string;user_reaction:Reaction|null};
 export type PinResult = 'ok' | 'unset' | 'invalid' | 'blocked';
 type CompanionArgs = { p_nickname: string; p_name: string; p_gender: Gender; p_avatar: Avatar; p_aura: Aura; p_user_gender: Gender };
@@ -26,7 +27,7 @@ export type Database = { public: { Tables: {
   messages: Table<Message & { user_id: string }, { role: Message['role']; content: string }>;
 }; Views: Empty; Functions: {
   complete_onboarding: Rpc<CompanionArgs & { p_language: Language; p_theme: Theme; p_pin: string | null }, undefined>;
-  save_companion: Rpc<CompanionArgs & {p_personality_tuner:PersonalityTuner;p_reduced_motion:boolean;p_voice_preset:VoicePresetId|null}, undefined>;
+  save_companion: Rpc<CompanionArgs & {p_personality_tuner:PersonalityTuner;p_reduced_motion:boolean;p_voice_preset:VoicePresetId|null;p_surprise_voice_notes?:boolean}, undefined>;
   has_privacy_pin: Rpc<Empty, boolean>; verify_privacy_pin: Rpc<{ p_pin: string }, PinResult>;
   change_privacy_pin: Rpc<{ p_current: string | null; p_new: string | null }, PinResult>;
   wipe_user_memory: Rpc<Empty, undefined>;
@@ -37,10 +38,12 @@ export type Database = { public: { Tables: {
   vault_recall: Rpc<{ p_revision:string; p_turn_id:string; p_query:string }, VaultRecallResult>;
   begin_chat: Rpc<BeginChatArgs, BeginChatResult>;
   begin_chat_reply: Rpc<BeginChatArgs & {p_reply_to_message_id:string|null}, BeginChatResult>;
+  begin_chat_note: Rpc<BeginChatArgs & {p_reply_to_message_id:string|null;p_voice_note:boolean}, BeginChatResult>;
   begin_voice_chat: Rpc<{p_id:string;p_content:string;p_message_id:string;p_call_id:string}, {status:'ok'|'busy'|'unauthorized'|'invalid'|'nothing_to_retry'|'completed';message?:Message|null;reply?:Message|null}>;
   get_message_upload: Rpc<{p_storage_path:string},Attachment|null>;
   finish_chat: Rpc<FinishChatArgs, Message|null>;
   finish_chat_reaction: Rpc<FinishChatArgs & {p_reaction:Reaction|null}, ChatReactionResult|null>;
+  finish_chat_note: Rpc<FinishChatArgs & {p_reaction:Reaction|null;p_voice_note:boolean;p_search_sources:Source[]}, ChatReactionResult|null>;
   finish_voice_chat: Rpc<FinishChatArgs, Message|null>;
   toggle_message_reaction: Rpc<{p_message_id:string;p_reaction:Reaction|null}, MessageReactionResult|null>;
   put_passkey_challenge: Rpc<ChallengeArgs & {p_challenge:string}, undefined>;

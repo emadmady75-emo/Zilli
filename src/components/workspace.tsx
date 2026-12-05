@@ -1,6 +1,6 @@
 'use client';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, LockKeyhole, MessagesSquare, Paperclip, Phone, Settings2, Sparkles } from 'lucide-react';
+import { ArrowUp, LockKeyhole, MessagesSquare, Mic, Paperclip, Phone, Settings2, Sparkles } from 'lucide-react';
 import { loadMessages } from '@/app/actions';
 import { directory } from '@/lib/preferences';
 import type { CompanionWithPersonality } from '@/lib/personality';
@@ -28,11 +28,14 @@ import { parseVoiceSummaryCard } from '@/lib/voice/summary-card';
 import { messageListenText } from '@/lib/voice/listen-text';
 import { resolveVoicePreset } from '@/lib/voice/voices';
 import { chatRequest, requestUserReaction, type ChatSubmission } from '@/lib/timeline/chat-client';
+import { messageCopyText } from '@/lib/timeline/message-copy';
 import { isReaction, type Reaction } from '@/lib/timeline/reactions';
 import { searchPlaceholders } from '@/lib/ai/quoted-message';
 import { MessageActions, MessageReactionBadges, MessageReactionPicker, messageActionCopy } from './message-actions';
 import { messageListenCopy, useMessageListen } from './message-listen';
 import { chatQuoteCopy, MessageQuote, ReplyDraft } from './message-quote';
+import { useVoiceNoteComposer, VoiceNoteRecordingBar, voiceNoteComposerCopy } from './voice-note-composer';
+import { VoiceNotePlayer, voiceNoteBadge } from './voice-note-player';
 import './message-actions.css';
 
 type SessionReply={sessionText?:string;sources?:Source[];suggestions?:Source[]};
@@ -87,6 +90,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const [highlighted,setHighlighted]=useState<string|null>(null);
   const highlightTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const composer=useRef<HTMLTextAreaElement>(null);
+  const micButton=useRef<HTMLButtonElement>(null);
   const [reactionPicker,setReactionPicker]=useState<string|null>(null);
   const [reactionError,setReactionError]=useState(false);
   const [reacting,setReacting]=useState<ReadonlySet<string>>(new Set());
@@ -103,8 +107,15 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const active=useRef<AbortController|null>(null);
   const callEpoch=useRef(0);
   const [call,setCall]=useState<{epoch:number}|null>(null);
+  const pending=phase!=='idle';
+  const voiceBlocked=pending||!!(call||settings||mirror)||state!=='ready';
+  // The microphone starts a separate turn. The text, attachments and quote in the draft stay put.
+  const voice=useVoiceNoteComposer(language,voiceBlocked,text=>{
+    void generate({mode:'message',content:text,voiceNote:true});
+  });
+  const voiceCopy=voiceNoteComposerCopy[language];
   const voicePreset=resolveVoicePreset(saved.gender,saved.voicePreset).id;
-  const listenBlocked=!!(call||settings||mirror);
+  const listenBlocked=!!(call||settings||mirror)||voice.recording;
   const {audio:listenAudio,state:listening,stop:stopListening,clear:clearListening,toggle:toggleListen}=useMessageListen(
     JSON.stringify([saved.nickname,saved.userGender,saved.name,saved.gender]),voicePreset,language,listenBlocked,
   );
@@ -116,12 +127,11 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const autoEncounter=useRef(false);
   const stageMood=messages.findLast(m=>m.role==='assistant'&&m.mood_tag!=='call_summary')?.mood_tag?.replace(/^voice_/,'');
   const mood=incoming ?? (isMood(stageMood)?stageMood:undefined);
-  const pending=phase!=='idle';
   const quoteNeedsText=!!draftQuote&&files.length>0&&!entry.trim();
-  const canSend=(!!entry.trim()||files.length>0)&&!quoteNeedsText&&!pending&&state==='ready';
+  const canSend=(!!entry.trim()||files.length>0)&&!quoteNeedsText&&!pending&&!voice.recording&&state==='ready';
   const fileCopy=attachmentCopy[language];
   function stageFiles(incoming:File[]) {
-    if(pending||state!=='ready'||!incoming.length)return;
+    if(pending||voice.recording||state!=='ready'||!incoming.length)return;
     const normalized=incoming.map(file=>{
       if(file.name.includes('.'))return file;
       const extension=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'} as Record<string,string>)[file.type];
@@ -140,6 +150,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     .map(m=>[m.id,parseVoiceSummaryCard(m.content)])),[messages]);
   const listenTexts=useMemo(()=>new Map(messages.filter(m=>m.role==='assistant')
     .map(m=>[m.id,messageListenText(m,sessionReplies[m.id]?.sessionText,summaries.get(m.id)??null)])),[messages,sessionReplies,summaries]);
+  const copyTexts=useMemo(()=>new Map(messages.filter(m=>m.role==='assistant').map(m=>[m.id,messageCopyText(m,sessionReplies[m.id]?.sessionText)])),[messages,sessionReplies]);
   const quotePreviews=useMemo(()=>new Map(messages.map(message=>[message.id,quotePreview(message)])),[messages]);
   const clock=useMemo(()=>new Intl.DateTimeFormat(language,{hour:'numeric',minute:'2-digit'}),[language]);
   const sender=(role:Message['role'])=>role==='user'?copy.you:saved.name;
@@ -181,9 +192,9 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     return ()=>document.removeEventListener('pointerdown',dismiss);
   },[reactionPicker]);
   function changeQuote(quote:DraftQuote|null) {
-    if (active.current) return;
+    if (active.current||voice.recording) return;
     // A Retry button must never silently resend a quote the user just changed or removed.
-    if (failedSubmission.current?.mode==='message') {failedSubmission.current=null;setChatError(undefined);setFileError(undefined);}
+    if (failedSubmission.current?.mode==='message'&&!failedSubmission.current.voiceNote) {failedSubmission.current=null;setChatError(undefined);setFileError(undefined);}
     setReactionPicker(null);setDraftQuote(quote);
     composer.current?.focus({preventScroll:true});
   }
@@ -322,7 +333,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       for await (const raw of sseData(r.body)) {
         if (abort.signal.aborted) return;
         const e=JSON.parse(raw) as Event;
-        if (e.type==='user') {addMessage(e.data);if(mode==='message'){setEntry('');setFiles([]);setDraftQuote(null);}if(!isVaultPlaceholder(e.data.content))failedSubmission.current={mode:'retry',messageId:e.data.id};}
+        if (e.type==='user') {addMessage(e.data);if(mode==='message'&&!submission.voiceNote){setEntry('');setFiles([]);setDraftQuote(null);}if(!isVaultPlaceholder(e.data.content))failedSubmission.current={mode:'retry',messageId:e.data.id};}
         if (e.type==='reaction' && isReaction(e.data.companion_reaction)) patchMessage(e.data.id,{companion_reaction:e.data.companion_reaction});
         if (e.type==='mood' && isMood(e.data.mood)) setIncoming(e.data.mood);
         if (e.type==='reset') {pacer.cancel();pacer=startPacer();setReply('');setIncoming(undefined);setPhase('thinking');}
@@ -332,7 +343,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
           if (!abort.signal.aborted) {
             const {sessionText,sources,suggestions,model,provider,...message}=e.data;
             if (model) setLastModel(provider?`${provider} · ${model}`:model);
-            if (sessionText) setSessionReplies(old=>({...old,[message.id]:{sessionText,sources,suggestions}}));
+            if (sessionText||sources||suggestions) setSessionReplies(old=>({...old,[message.id]:{sessionText,sources,suggestions}}));
             failedSubmission.current=null;addMessage(message);setReply('');
           }
           return;
@@ -354,6 +365,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     }
   },[generate,state,messages.length,call]);
   function retryReply() {
+    if (voice.recording) return;
     const last=failedSubmission.current;
     if (last) void generate(last);
     else if (!messages.length) void generate({mode:'first_encounter'});
@@ -361,6 +373,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     else {setChatError(undefined);setRetry(n=>n+1);}
   }
   function reset() {
+    voice.cancel();
     clearListening();
     callEpoch.current++;
     closeCall();
@@ -396,7 +409,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     visualPinJumpKey={visualMemory.pins[0]?.message_id} onVisualPinJump={openVisualMemory}
     isCompact={compact} toggleLabel={compact?copy.expandStage:copy.shrinkStage} onToggle={toggleStage} onCall={openCall} callDisabled={callDisabled}/>
     <section className="glass conversation" aria-labelledby="room-title"
-      onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth.current++;if(!pending&&state==='ready')setDragging(true);}}}
+      onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth.current++;if(!pending&&!voice.recording&&state==='ready')setDragging(true);}}}
       onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();}}
       onDragLeave={()=>{dragDepth.current=Math.max(0,dragDepth.current-1);if(!dragDepth.current)setDragging(false);}}
       onDrop={e=>{if(!e.dataTransfer.types.includes('Files'))return;e.preventDefault();dragDepth.current=0;setDragging(false);stageFiles(Array.from(e.dataTransfer.files));}}>
@@ -419,6 +432,10 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
           const text=sessionReplies[m.id]?.sessionText??m.content;
           const summary=summaries.get(m.id);
           const listenText=listenTexts.get(m.id);
+          const activeListen=listening?.messageId===m.id?listening:undefined;
+          const assistantVoiceNote=m.role==='assistant'&&m.voice_note===true&&!summary&&!!listenText;
+          const listenControl=listenText?{phase:activeListen?.phase,disabled:listenBlocked,reducedMotion:saved.reducedMotion,canPause:activeListen?.canPause,
+            onClick:()=>toggleListen({messageId:m.id,text:listenText,language,companionGender:saved.gender,voicePreset,pausable:assistantVoiceNote})}:undefined;
           const open=reactionPicker===m.id,busy=reacting.has(m.id);
           const quoted=m.reply_to_message_id?messageIndex.get(m.reply_to_message_id):undefined;
           const snippet=quotePreviews.get(m.id);
@@ -426,18 +443,20 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
             <div className={`message-thread${m.role==='user'?' from-user':''}`}>
             <article data-message-id={m.id} data-quote-highlight={highlighted===m.id||undefined} tabIndex={-1} className={`message ${m.role}${summary?' voice-summary-card':''}`}>
               <div className="message-meta"><span><bdi>{sender(m.role)}</bdi> · <time dateTime={m.created_at}>{clock.format(new Date(m.created_at))}</time></span>
-                <MessageActions id={m.id} language={language} open={open} onToggle={()=>setReactionPicker(open?null:m.id)} replyDisabled={pending} replyUnavailable={!snippet}
+                <MessageActions id={m.id} language={language} open={open} onToggle={()=>setReactionPicker(open?null:m.id)} replyDisabled={pending||voice.recording} replyUnavailable={!snippet}
                   onReply={()=>{if(snippet)changeQuote({id:m.id,role:m.role,preview:snippet});}}
-                  listen={listenText?{phase:listening?.messageId===m.id?listening.phase:undefined,disabled:listenBlocked,reducedMotion:saved.reducedMotion,
-                    onClick:()=>toggleListen({messageId:m.id,text:listenText,language,companionGender:saved.gender,voicePreset})}:undefined}/>
+                  listen={listenText&&!assistantVoiceNote?listenControl:undefined} copyText={copyTexts.get(m.id)}/>
               </div>
               {m.mood_tag?.startsWith('voice_')&&<span className="voice-turn-tag"><Phone size={12} aria-hidden="true"/>{language==='ar'?'مكالمة':'Voice call'}</span>}
+              {m.role==='user'&&m.voice_note===true&&<span className="voice-note-tag"><Mic size={12} aria-hidden="true"/>{voiceNoteBadge[language]}</span>}
               {(m.reply_to_message_id||m.reply_to_preview)&&<MessageQuote language={language} sender={quoted?sender(quoted.role):undefined} preview={m.reply_to_preview} jump={quoted?()=>jumpToQuote(quoted.id):undefined}/>}
-              {summary?<><div className="voice-summary-meta"><span><Phone size={15} aria-hidden="true"/>{language==='ar'?'ملخص المكالمة':'Call summary'}</span><bdi>{formatCallDuration(summary.durationMs)}</bdi></div><h3 dir="auto">{summary.title}</h3><ul>{summary.bullets.map((point,i)=><li key={i} dir="auto">{point}</li>)}</ul></>:text&&(m.role==='assistant'&&!isVaultPlaceholder(m.content)?<MessageMarkdown text={text}/>:<p dir="auto">{text}</p>)}
+              {summary?<><div className="voice-summary-meta"><span><Phone size={15} aria-hidden="true"/>{language==='ar'?'ملخص المكالمة':'Call summary'}</span><bdi>{formatCallDuration(summary.durationMs)}</bdi></div><h3 dir="auto">{summary.title}</h3><ul>{summary.bullets.map((point,i)=><li key={i} dir="auto">{point}</li>)}</ul></>
+                :assistantVoiceNote?<VoiceNotePlayer key={`${voicePreset}:${language}`} language={language} listen={listenControl} duration={activeListen?.duration}><MessageMarkdown text={text}/></VoiceNotePlayer>
+                :text&&(m.role==='assistant'&&!isVaultPlaceholder(m.content)?<MessageMarkdown text={text}/>:<p dir="auto">{text}</p>)}
               <MessageAttachments items={m.attachments} language={language}/>
               {m.role==='user'&&<PinAttachments messageId={m.id} items={m.attachments} language={language} memory={visualMemory}/>}
               <SourceList label={copy.googleSuggestions} links={sessionReplies[m.id]?.suggestions}/>
-              <SourceList label={copy.webSources} links={sessionReplies[m.id]?.sources}/>
+              <SourceList label={copy.webSources} links={sessionReplies[m.id]?.sources??m.search_sources}/>
               <MessageReactionBadges id={m.id} language={language} companionName={saved.name} user={m.user_reaction} companion={m.companion_reaction} busy={busy} onRemove={()=>void reactTo(m.id,null)}/>
             </article>
             {open&&<MessageReactionPicker id={m.id} language={language} active={m.user_reaction} busy={busy} onClose={()=>setReactionPicker(null)} onChoose={emoji=>void reactTo(m.id,emoji)}/>}
@@ -446,20 +465,25 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
         })}
         {reply && <article className="message assistant live-reply" aria-live="off"><span><bdi>{saved.name}</bdi></span><LiveMessageMarkdown text={reply} afterLayout={syncStickyTimeline}/></article>}
       </div>
-      <footer className="compose"><AttachmentPreviews items={files} language={language} pending={pending} remove={key=>{setFileError(undefined);setFiles(list=>list.filter(file=>file.key!==key));}}/>
+      <footer className="compose">{voice.recording?<VoiceNoteRecordingBar language={language} reducedMotion={saved.reducedMotion===true} voice={voice}
+        onCancel={()=>requestAnimationFrame(()=>micButton.current?.focus({preventScroll:true}))}/>:<><AttachmentPreviews items={files} language={language} pending={pending} remove={key=>{setFileError(undefined);setFiles(list=>list.filter(file=>file.key!==key));}}/>
       {draftQuote&&<ReplyDraft language={language} sender={sender(draftQuote.role)} preview={draftQuote.preview} pending={pending} cancel={()=>changeQuote(null)}/>}
       <form onSubmit={e=>{e.preventDefault();if(canSend)void generate({mode:'message',content:entry,files:files.map(item=>item.file),replyToMessageId:draftQuote?.id});}}>
         <input hidden ref={picker} type="file" accept={ATTACHMENT_ACCEPT} multiple onChange={e=>{stageFiles(Array.from(e.currentTarget.files??[]));e.currentTarget.value='';}}/>
         <button className="icon attachment-pick" type="button" aria-label={fileCopy.pick} title={fileCopy.pick} onClick={()=>picker.current?.click()} disabled={pending||state!=='ready'||files.length>=3}><Paperclip size={19}/></button>
         <ComposerField label={copy.composer} direction={directory(language)} value={entry} inputRef={composer} describedBy={quoteNeedsText?'quote-needs-text':undefined} onFocus={()=>{setComposing(true);setCompact(true);}} onBlur={()=>setComposing(false)} onChange={setEntry}
           onPaste={e=>{const incoming=Array.from(e.clipboardData.files);if(incoming.length){e.preventDefault();stageFiles(incoming);}}} readOnly={pending} disabled={state!=='ready'}/>
+        <button ref={micButton} className="icon" type="button" aria-label={voiceCopy.mic} title={voiceCopy.mic} disabled={voiceBlocked} onClick={()=>{stopListening();setDragging(false);dragDepth.current=0;void voice.start();}}><Mic size={19} aria-hidden="true"/></button>
         <button className="send" aria-label={copy.send} disabled={!canSend}><ArrowUp size={20}/></button>
       </form>
-      {quoteNeedsText&&<p className="hint" id="quote-needs-text">{chatQuoteCopy[language].textRequired}</p>}
+      {quoteNeedsText&&<p className="hint" id="quote-needs-text">{chatQuoteCopy[language].textRequired}</p>}</>}
+      {voice.issue&&<div className="chat-alert" role="status"><span>{voiceCopy[voice.issue]}</span></div>}
+      {!voice.recording&&<>
       {fileError&&<div className="chat-alert" role="status"><span>{fileCopy[fileError]}</span>{fileError==='vision'&&<button className="text-button" type="button" onClick={retryReply}>{copy.retry}</button>}</div>}
       {chatError && <div className="chat-alert" role="status"><span>{chatError==='quoteUnavailable'?chatQuoteCopy[language].failed:copy[chatError]}</span>{chatError!=='vaultRetry'&&chatError!=='quoteUnavailable'&&<button type="button" className="text-button" onClick={retryReply}>{copy.retry}</button>}</div>}
       {reactionError&&<div className="chat-alert" role="status"><span>{messageActionCopy[language].failed}</span></div>}
       {!mirror&&messages.some(m=>m.attachments?.length)&&<VisualMemoryNotice memory={visualMemory} language={language}/>}
+      </>}
       </footer>
     </section>
   </main>

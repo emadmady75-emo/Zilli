@@ -8,10 +8,11 @@ const arabicCurrent=/(?:الان|حاليا|النهارد[هة]|النهارد�
 const arabicSubject=/(?:اخبار|الطقس|الجو|درجه الحراره|البورصه|الاسهم|اسعار|سعر|السعر|الدولار|الذهب|نتيجه|النتيجه|ماتش|مباراه|الانتخابات|الرئيس|الزحمه|المواعيد|الرحلات)/u;
 const arabicTimeSensitive=/(?:سعر (?:الدولار|اليورو|الذهب)|الطقس (?:في|ب)|الجو (?:عامل ايه|في)|(?:مين|من) (?:كسب|فاز)|(?:امتي|متي) (?:الماتش|المباراه))/u;
 
+const normalizeArabic = (text:string) => text.normalize('NFKC').replace(/[\u064b-\u065f\u0670\u0640]/g,'')
+  .replace(/[أإآٱ]/g,'ا').replace(/ة/g,'ه');
 /** Conservative routing hint; the caller separately authorizes paid grounding. */
 export function needsLiveSearch(text:string):boolean {
-  const normalized=text.normalize('NFKC').replace(/[’‘]/g,"'").replace(/[\u064b-\u065f\u0670\u0640]/g,'')
-    .replace(/[أإآٱ]/g,'ا').replace(/ة/g,'ه').replace(/\s+/g,' ');
+  const normalized=normalizeArabic(text).replace(/[’‘]/g,"'").replace(/\s+/g,' ');
   return englishExplicit.test(normalized) || englishTimeSensitive.test(normalized) ||
     (englishAsk.test(normalized) && englishCurrent.test(normalized) && englishSubject.test(normalized)) || arabicExplicit.test(normalized) ||
     arabicTimeSensitive.test(normalized) || (arabicCurrent.test(normalized) && arabicSubject.test(normalized));
