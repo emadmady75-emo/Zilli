@@ -46,7 +46,7 @@ try {
   await page.reload();
   await page.locator('[name=email]').fill(demoAccount.email);
   await page.locator('[name=password]').fill(demoAccount.password);
-  await page.locator('.auth-card form button[type=submit]').click();
+  await page.locator('.auth-card form.fields button[type=submit]').click();
   await page.waitForURL(`${origin}/onboarding`);
   await page.locator('[name=nickname]').fill('Browser QA');
   await button('Continue').click();
@@ -84,7 +84,9 @@ try {
   await drawer.getByText('Changes saved.', { exact: true }).waitFor();
   await page.reload();
   await stage.getByText('Orbit QA', { exact: true }).waitFor();
-  await button('Memory Mirror').click();await page.getByRole('dialog',{name:'How Orbit QA Sees Me'}).waitFor();await page.keyboard.press('Escape');
+  await button('Settings').click();
+  await page.getByRole('dialog',{name:'Settings',exact:true}).getByRole('button',{name:'Memory Mirror',exact:true}).click();
+  await page.getByRole('dialog',{name:'How Orbit QA Sees Me'}).waitFor();await page.keyboard.press('Escape');
   const png=await page.evaluate(()=>{
     const canvas=document.createElement('canvas');canvas.width=420;canvas.height=230;
     const ctx=canvas.getContext('2d');ctx.fillStyle='#171827';ctx.fillRect(0,0,420,230);

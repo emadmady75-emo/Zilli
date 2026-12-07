@@ -17,7 +17,7 @@ test('POST /api/chat isolates the current query and returns Serper source pills 
   const db={
     auth:{getClaims:async()=>({data:{claims:{sub:uid}}})},
     from(table){
-      return {select(){return this;},eq(){return this;},order(){return this;},
+      return {select(){return this;},eq(){return this;},is(column,value){assert.equal(column,'space_id');assert.equal(value,null);return this;},order(){return this;},
         async maybeSingle(){return {data:table==='companion_settings'?companion:quote};},
         async limit(){return {data:[msg,...persisted.slice().reverse().map((a,i)=>({id:`prior-${i}`,role:'assistant',content:a.p_content,search_sources:a.p_search_sources})),quote,{id:'past-fixture',content:'my address: private history fixture',role:'user'}]};},
       };

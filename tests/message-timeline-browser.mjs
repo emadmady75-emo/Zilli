@@ -36,7 +36,7 @@ try {
   const button=(name,scope=page)=>scope.getByRole('button',{name,exact:true});
   await page.locator('[name=email]').fill(demoAccount.email);
   await page.locator('[name=password]').fill(demoAccount.password);
-  await page.locator('.auth-card form button[type=submit]').click();
+  await page.locator('.auth-card form.fields button[type=submit]').click();
   await page.waitForURL(`${origin}/`);
   const latest=await page.request.get(`${origin}/api/messages`);
   assert.equal(latest.status(),200);

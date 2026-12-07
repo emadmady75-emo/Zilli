@@ -1,0 +1,20 @@
+.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 14px;
+  border: 1px solid #747775;
+  border-radius: 13px;
+  background: #fff;
+  color: #1f1f1f;
+  font-weight: 600;
+}
+.button:hover:not(:disabled) { background: #f5f7fa; }
+:global(.dark) .button { background: #131314; color: #e3e3e3; border-color: #8e918f; }
+:global(.dark) .button:hover:not(:disabled) { background: #242427; }
+.mark { flex: none; }
+.divider { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: .85rem; }
+.divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: var(--border); }

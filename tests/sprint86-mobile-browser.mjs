@@ -83,7 +83,7 @@ async function login(t, options = mobile, language = 'ar') {
   await page.goto(`${origin}/login`);
   await page.locator('[name=email]').fill(demoAccount.email);
   await page.locator('[name=password]').fill(demoAccount.password);
-  await page.locator('.auth-card form button[type=submit]').click();
+  await page.locator('.auth-card form').filter({has:page.locator('[name=email]')}).locator('button[type=submit]').click();
   await page.waitForURL(`${origin}/`, { timeout: 40_000 });
   await page.getByText('Synthetic message 28', { exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(await page.locator('html').getAttribute('dir'), language === 'ar' ? 'rtl' : 'ltr');
@@ -116,7 +116,7 @@ async function assertComposerPinned(page) {
   assert.deepEqual([viewport.x, viewport.y], [0, 0], 'no scroll is needed to reveal the composer');
   assert.ok(footer.bottom <= viewport.height && viewport.height - footer.bottom <= 2, `footer at bottom: ${JSON.stringify(layout)}`);
   assert.ok(timeline.height > 0 && timeline.bottom <= footer.top + 1, 'the timeline ends before the composer');
-  assert.equal(controls.length, 3);
+  assert.equal(controls.length, 4);
   for (const control of controls) {
     assert.ok(control.left >= 0 && control.right <= viewport.width && control.top >= footer.top && control.height >= 44 && control.bottom <= viewport.height, JSON.stringify(control));
   }
@@ -129,7 +129,7 @@ test('RTL header shows Zilli and exactly three quick actions on one row', async 
   assert.ok((await bar.boundingBox()).height <= 53, 'mobile header must fit in one slim row');
   assert.equal((await bar.locator('.brand').textContent()).trim(), 'Zilli');
   const buttons = bar.getByRole('button');
-  assert.deepEqual(await buttons.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['مكالمة', 'مرآة الذاكرة', 'الإعدادات']);
+  assert.deepEqual(await buttons.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['مساحات العمل', 'مكالمة', 'الإعدادات']);
   const brand = await bar.locator('.brand').boundingBox();
   for (const button of await buttons.all()) {
     const { y, height } = await button.boundingBox();
@@ -188,6 +188,7 @@ test('mobile Settings provides theme, language and app lock near the top', async
   await label(page, 'الإعدادات').tap();
   const dialog = page.getByRole('dialog', { name: 'الإعدادات', exact: true });
   await dialog.waitFor();
+  assert.ok(await dialog.getByRole('button', {name:'مرآة الذاكرة',exact:true}).isVisible());
   for (const name of ['غيّر المظهر', 'التبديل إلى الإنجليزية', 'اقفل الشاشة']) {
     const button = dialog.getByRole('button', { name, exact: true });
     assert.ok(await button.isVisible(), `${name} is reachable from Settings`);

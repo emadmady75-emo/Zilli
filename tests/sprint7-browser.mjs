@@ -80,7 +80,7 @@ try{
   await page.getByRole('button',{name:'التبديل إلى الإنجليزية',exact:true}).click();
   await page.locator('[name=email]').fill('mared@example.test');
   await page.locator('[name=password]').fill('synthetic-local-only');
-  await page.locator('form button[type=submit]').click();
+  await page.locator('.auth-card form.fields button[type=submit]').click();
   await page.waitForURL(origin+'/');
   const calls=page.getByRole('button',{name:'Call',exact:true});
   await calls.first().waitFor();assert.equal(await calls.count(),2);

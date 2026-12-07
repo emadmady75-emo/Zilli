@@ -66,7 +66,11 @@ For Sprint 9A on the existing Zilli project, apply only `supabase/migrations/017
 
 For Sprint 9B on a hosted project already on 017, apply **only** `supabase/migrations/018_message_voice_notes.sql` before deploying. It adds source links, voice-note markers and the owner's surprise-note preference without rewriting message text. Local preview upgrades automatically. Recorded chat notes send audio to the configured transcription provider on Send; Zilli saves the transcript, not the audio. Surprise notes request synthesis only when played, using the same session cache as **Listen**.
 
+For Sprint 10A on a hosted project already on 018, apply **only** `supabase/migrations/019_spaces_and_tasks.sql` before deploying. Existing conversations stay in Main Room. Each Space has its own chat history; full calls still start from Main Room, while voice notes work in both. Deleting a Space intentionally removes its conversation and tasks; archive it instead to keep them. Space Tasks UI is not part of this release.
+
 Under **Authentication → URL Configuration**, set **Site URL** to `http://localhost:3000` for local-only setup and add the exact redirect `http://localhost:3000/auth/callback`. If email confirmation is enabled, the app uses a PKCE callback: open the confirmation link in the same browser profile that signed up. For a deployment, set the permanent HTTPS origin in both Supabase and `MARED_APP_URL`; don't accept arbitrary wildcard redirects.
+
+For **Google sign-in**, enable Google under Supabase Auth providers and enter the Google OAuth web client ID and secret there only. In the Google client, allow the exact Supabase provider callback shown in the dashboard (`https://<project-ref>.supabase.co/auth/v1/callback` for a standard project). In Supabase Auth URL Configuration, allow the exact app callback `https://zilliai.vercel.app/auth/callback`. These are different redirects. Keep the Google client secret out of the repository and public environment; local preview keeps its existing email/password flow. See the [Supabase Google sign-in guide](https://supabase.com/docs/guides/auth/social-sign-in/auth-google).
 
 ## 2. Run the app
 

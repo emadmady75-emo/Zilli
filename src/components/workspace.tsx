@@ -1,7 +1,6 @@
 'use client';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, LockKeyhole, MessagesSquare, Mic, Paperclip, Phone, Settings2, Sparkles } from 'lucide-react';
-import { loadMessages } from '@/app/actions';
 import { directory } from '@/lib/preferences';
 import type { CompanionWithPersonality } from '@/lib/personality';
 import { isMood, type Mood } from '@/lib/ai/mood';
@@ -36,6 +35,8 @@ import { messageListenCopy, useMessageListen } from './message-listen';
 import { chatQuoteCopy, MessageQuote, ReplyDraft } from './message-quote';
 import { useVoiceNoteComposer, VoiceNoteRecordingBar, voiceNoteComposerCopy } from './voice-note-composer';
 import { VoiceNotePlayer, voiceNoteBadge } from './voice-note-player';
+import { SpaceCallNotice, SpaceContext, SpacesButton, SpacesDrawer, spacesCopy } from './spaces';
+import { useSpaces, type SpacesState } from './spaces-state';
 import './message-actions.css';
 
 type SessionReply={sessionText?:string;sources?:Source[];suggestions?:Source[]};
@@ -44,26 +45,49 @@ type DraftQuote={id:string;role:Message['role'];preview:string};
 const errors:Record<string,keyof Copy>={missing_key:'missingKey',invalid_config:'badAiConfig',provider_auth:'providerAuth',rate_limited:'providerBusy',busy:'chatBusy',storage_failed:'failed',vault_retry:'vaultRetry',search_quota:'searchQuota',search_unavailable:'searchUnavailable'};
 const fileErrors={invalid_attachment:'invalid',attachment_too_large:'invalid',attachment_not_found:'missing',vision_unavailable:'vision',vault_attachment:'vault'} as const;
 const feeling:Record<Mood,keyof Copy>={anchor:'calm',copilot:'focused',nudge:'spark',playful:'playful'};
+const spaceUnavailable=Symbol('Space unavailable');
 
-async function fetchMessagePage(cursor:MessageCursor,signal:AbortSignal):Promise<MessagePage> {
-  const query=new URLSearchParams({beforeAt:cursor.created_at,beforeId:cursor.id});
+async function fetchMessagePage(spaceId:string,signal:AbortSignal,cursor?:MessageCursor):Promise<MessagePage> {
+  const query=new URLSearchParams({spaceId});
+  if(cursor){query.set('beforeAt',cursor.created_at);query.set('beforeId',cursor.id);}
   const response=await fetch(`/api/messages?${query}`,{signal,cache:'no-store'});
+  if (spaceId!=='main'&&response.status===404) throw spaceUnavailable;
   if (!response.ok) throw new Error('Message page unavailable');
   return response.json();
 }
+
+type RoomSettings={saved:CompanionWithPersonality;onSave:(value:CompanionWithPersonality)=>void;hasPin:boolean;onPin:(value:boolean)=>void;lock:()=>void;biometrics:boolean;onBio:(value:boolean)=>void;providerLabel:string|null};
 
 export function Workspace({ initialCompanion, hasPinInitially, hasBiometricsInitially, providerLabel }: { initialCompanion: CompanionWithPersonality; hasPinInitially: boolean; hasBiometricsInitially: boolean; providerLabel:string|null }) {
   const [hasPin,setHasPin] = useState(hasPinInitially);
   const [biometrics,setBiometrics] = useState(hasBiometricsInitially);
   const [locked,setLocked] = useState(hasPinInitially);
   const [companion,setCompanion] = useState(initialCompanion);
-  return <PrivacyLockGate locked={locked} biometrics={biometrics} onUnlock={() => setLocked(false)}><Room providerLabel={providerLabel} saved={companion} onSave={setCompanion} hasPin={hasPin} biometrics={biometrics} onBio={setBiometrics} onPin={enabled => {setHasPin(enabled);if (!enabled) setBiometrics(false);}} lock={() => setLocked(true)}/></PrivacyLockGate>;
+  return <PrivacyLockGate locked={locked} biometrics={biometrics} onUnlock={() => setLocked(false)}><UnlockedWorkspace providerLabel={providerLabel} saved={companion} onSave={setCompanion} hasPin={hasPin} biometrics={biometrics} onBio={setBiometrics} onPin={enabled => {setHasPin(enabled);if (!enabled) setBiometrics(false);}} lock={() => setLocked(true)}/></PrivacyLockGate>;
 }
-function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerLabel }: { saved: CompanionWithPersonality; onSave: (value: CompanionWithPersonality) => void; hasPin: boolean; onPin: (value: boolean) => void; lock: () => void; biometrics: boolean; onBio: (value: boolean) => void; providerLabel:string|null }) {
+function UnlockedWorkspace(props:RoomSettings) {
+  const workspace=useSpaces();
+  const id=workspace.space?.id??'main';
+  const lastRoom=useRef(id);
+  useLayoutEffect(()=>{
+    if(lastRoom.current===id)return;
+    lastRoom.current=id;
+    document.getElementById('room-title')?.focus({preventScroll:true});
+  },[id]);
+  // A room owns every timeline, draft, attachment, audio and in-flight chat state.
+  // The companion preferences and device lock live above this keyed boundary.
+  return <Room key={id} workspace={workspace} {...props}/>;
+}
+function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerLabel, workspace }:RoomSettings&{workspace:SpacesState}) {
   const { copy, language } = useLanguage();
+  const {space, waiting:waitingForSpace, select:selectRoom, refresh:refreshSpaces}=workspace;
+  const spaceId=space?.id??'main';
+  const goMain=()=>{setCallNotice(false);selectRoom(null);};
   const [draft,setDraft] = useState(saved);
   const [settings,setSettings] = useState<'general' | 'privacy' | null>(null);
   const [mirror,setMirror] = useState(false);
+  const [switcher,setSwitcher] = useState(false);
+  const [callNotice,setCallNotice] = useState(false);
   const visualMemory=useVisualMemories();
   const openVisualMemory=useCallback(()=>setMirror(true),[]);
   const [historyPage,setHistoryPage] = useState(emptyTimeline);
@@ -108,18 +132,23 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const callEpoch=useRef(0);
   const [call,setCall]=useState<{epoch:number}|null>(null);
   const pending=phase!=='idle';
-  const voiceBlocked=pending||!!(call||settings||mirror)||state!=='ready';
+  const voiceBlocked=pending||!!(call||settings||mirror||switcher||callNotice)||state!=='ready';
   // The microphone starts a separate turn. The text, attachments and quote in the draft stay put.
   const voice=useVoiceNoteComposer(language,voiceBlocked,text=>{
     void generate({mode:'message',content:text,voiceNote:true});
   });
   const voiceCopy=voiceNoteComposerCopy[language];
   const voicePreset=resolveVoicePreset(saved.gender,saved.voicePreset).id;
-  const listenBlocked=!!(call||settings||mirror)||voice.recording;
+  const listenBlocked=!!(call||settings||mirror||switcher||callNotice)||voice.recording;
   const {audio:listenAudio,state:listening,stop:stopListening,clear:clearListening,toggle:toggleListen}=useMessageListen(
     JSON.stringify([saved.nickname,saved.userGender,saved.name,saved.gender]),voicePreset,language,listenBlocked,
   );
-  const openCall=useCallback(()=>{if(!active.current){stopListening();setCall({epoch:callEpoch.current});}},[stopListening]);
+  const openCall=useCallback(()=>{
+    if(active.current)return;
+    stopListening();
+    if(spaceId!=='main')setCallNotice(true);
+    else setCall({epoch:callEpoch.current});
+  },[spaceId,stopListening]);
   const closeCall=useCallback(()=>setCall(null),[]);
   const failedSubmission=useRef<ChatSubmission|null>(null);
   const stick=useRef(true);
@@ -217,35 +246,38 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   },[call]);
   const showPulse=useCallback((message:Message)=>{
     stick.current=true;
-    addMessage(message);
+    if(spaceId==='main'&&!waitingForSpace) addMessage(message);
+    else selectRoom(null);
     setDraft(saved);setSettings(null);
-  },[addMessage,saved]);
+  },[addMessage,saved,spaceId,waitingForSpace,selectRoom]);
   useEffect(()=>{
-    if (new URLSearchParams(location.search).get('pulse')==='1') {
-      const url=new URL(location.href);url.searchParams.delete('pulse');history.replaceState(history.state,'',url);
-    }
+    if(spaceId!=='main'||waitingForSpace)return;
     const receive=(event:MessageEvent)=>{
       if (event.data?.type==='mared:pulse') setRetry(n=>n+1);
     };
     navigator.serviceWorker?.addEventListener('message',receive);
     return ()=>navigator.serviceWorker?.removeEventListener('message',receive);
-  },[]);
+  },[spaceId,waitingForSpace]);
   useEffect(() => {
+    if(waitingForSpace)return;
     const request=new AbortController();
     latestRequest.current=request;
     const current=()=>!request.signal.aborted;
-    const failed=()=>{if (current()) setState(previous=>previous==='ready'?'ready':'error');};
-    void loadMessages().then(async r => {
+    const failed=(reason:unknown)=>{
+      if(!current())return;
+      if(reason===spaceUnavailable){selectRoom(null);void refreshSpaces();}
+      else setState(previous=>previous==='ready'?'ready':'error');
+    };
+    void fetchMessagePage(spaceId,request.signal).then(async r => {
       if (!current()) return;
-      if (r.status!=='ok') return failed();
-      const page=await bridgeLatest(r,knownHead.current,cursor=>fetchMessagePage(cursor,request.signal));
+      const page=await bridgeLatest(r,knownHead.current,cursor=>fetchMessagePage(spaceId,request.signal,cursor));
       if (!current()) return;
       knownHead.current=r.messages.at(-1)??knownHead.current;
       setHistoryPage(history=>receiveLatest(history,page));setState('ready');
     }).catch(failed);
     return () => request.abort();
-  },[retry]);
-  useEffect(()=>()=>{active.current?.abort();olderRequest.current?.abort();stopReactions();clearTimeout(highlightTimer.current);},[stopReactions]);
+  },[retry,spaceId,waitingForSpace,selectRoom,refreshSpaces]);
+  useLayoutEffect(()=>()=>{latestRequest.current?.abort();active.current?.abort();olderRequest.current?.abort();stopReactions();clearTimeout(highlightTimer.current);},[stopReactions]);
   useEffect(()=>{
     const shell=frame.current, viewport=window.visualViewport;
     if (!shell || !viewport) return;
@@ -293,7 +325,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     const current=()=>!request.signal.aborted;
     setOlderState('loading');
     try {
-      const page=await fetchMessagePage(cursor,request.signal);
+      const page=await fetchMessagePage(spaceId,request.signal,cursor);
       if (!current()) return;
       const room=timeline.current;
       if (room) {
@@ -305,11 +337,16 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       stick.current=false;
       setHistoryPage(history=>receiveOlder(history,cursor,page));
       setOlderState('idle');
-    } catch {if (current()) setOlderState('error');}
+    } catch(error) {
+      if(current()) {
+        if(error===spaceUnavailable){selectRoom(null);void refreshSpaces();}
+        else setOlderState('error');
+      }
+    }
     finally {if (olderRequest.current===request) olderRequest.current=null;}
   }
   const generate=useCallback(async(submission:ChatSubmission)=>{
-    if (active.current) return;
+    if (active.current||waitingForSpace||(spaceId!=='main'&&submission.mode==='first_encounter')) return;
     const {mode}=submission;
     const messageId=submission.messageId??(mode==='message'?crypto.randomUUID():undefined);
     const abort=new AbortController();active.current=abort;stick.current=true;
@@ -323,10 +360,11 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
         if(error)setFileError(error);
         else setChatError(submission.replyToMessageId&&(code==='invalid'||code==='quote_unavailable')?'quoteUnavailable':errors[code]??'chatFailed');
       }
-      const r=await fetch('/api/chat',{method:'POST',...chatRequest({...submission,messageId}),signal:abort.signal});
+      const r=await fetch('/api/chat',{method:'POST',...chatRequest({...submission,messageId,spaceId}),signal:abort.signal});
       if (!r.ok || !r.body) {
         const data=await r.json().catch(()=>null);
         if (abort.signal.aborted) return;
+        if (data?.code==='space_unavailable'&&spaceId!=='main'){selectRoom(null);void refreshSpaces();return;}
         if (data?.code==='not_empty' || data?.code==='nothing_to_retry') {failedSubmission.current=null;setRetry(n=>n+1);return;}
         report(data?.code);return;
       }
@@ -357,18 +395,18 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       if (active.current===abort) active.current=null;
       if (!abort.signal.aborted) {setReply('');setIncoming(undefined);setPhase('idle');}
     }
-  },[addMessage,patchMessage]);
+  },[addMessage,patchMessage,spaceId,waitingForSpace,selectRoom,refreshSpaces]);
   useEffect(()=>{
-    if (!call&&state==='ready' && messages.length===0 && !autoEncounter.current) {
+    if (spaceId==='main'&&!waitingForSpace&&!call&&state==='ready' && messages.length===0 && !autoEncounter.current) {
       autoEncounter.current=true;
       void generate({mode:'first_encounter'});
     }
-  },[generate,state,messages.length,call]);
+  },[generate,state,messages.length,call,spaceId,waitingForSpace]);
   function retryReply() {
     if (voice.recording) return;
     const last=failedSubmission.current;
     if (last) void generate(last);
-    else if (!messages.length) void generate({mode:'first_encounter'});
+    else if (!messages.length&&spaceId==='main') void generate({mode:'first_encounter'});
     else if (messages.at(-1)?.role==='user') void generate({mode:'retry',messageId:messages.at(-1)?.id});
     else {setChatError(undefined);setRetry(n=>n+1);}
   }
@@ -391,16 +429,19 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     setHistoryPage(emptyTimeline);setOlderState('idle');setState('ready');
     setSessionReplies({});setEntry('');setFiles([]);setFileError(undefined);setChatError(undefined);setReply('');setIncoming(undefined);setCompact(true);
     autoEncounter.current=true;
-    void generate({mode:'first_encounter'});
+    if(spaceId==='main') void generate({mode:'first_encounter'});
+    else setPhase('idle');
+    void workspace.refresh();
   }
   const callLabel=language==='ar'?'مكالمة':'Call';
-  const callDisabled=pending||!!call||state!=='ready';
+  const callDisabled=pending||!!call||state!=='ready'||waitingForSpace;
   const lockDisabled=!hasPin&&pending;
   const handleLock=()=>{if(hasPin){clearListening();lock();}else setSettings('privacy');};
   return <div ref={frame} className="frame workspace-frame" style={auraStyle(draft.aura)}><header className="header"><Brand label={copy.brand}/><div className="header-actions">
+    <SpacesButton language={language} open={switcher} onClick={()=>{setSwitcher(true);void refreshSpaces();}}/>
     <button className="icon" type="button" disabled={callDisabled} aria-label={callLabel} title={callLabel} onClick={openCall}><Phone size={18} aria-hidden="true"/></button>
     <div className="workspace-desktop-actions"><PreferencesControls/><button className="icon" type="button" disabled={lockDisabled} aria-label={copy.lock} title={copy.lock} onClick={handleLock}><LockKeyhole size={18} aria-hidden="true"/></button></div>
-    <button className="icon" type="button" disabled={pending} aria-label={copy.memoryMirror} title={copy.memoryMirror} onClick={()=>setMirror(true)}><Sparkles size={18} aria-hidden="true"/></button>
+    <button className="icon workspace-memory-shortcut" type="button" disabled={pending} aria-label={copy.memoryMirror} title={copy.memoryMirror} onClick={()=>setMirror(true)}><Sparkles size={18} aria-hidden="true"/></button>
     <button className="icon" type="button" disabled={pending} aria-label={copy.settings} title={copy.settings} onClick={() => setSettings('general')}><Settings2 size={19} aria-hidden="true"/></button>
   </div></header>
   <main className="room"><CompanionStage companionName={draft.name} avatarPreset={draft.avatar} auraColor={draft.aura} moment={messages.length<2?copy.cafe:copy.moment}
@@ -414,19 +455,19 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       onDragLeave={()=>{dragDepth.current=Math.max(0,dragDepth.current-1);if(!dragDepth.current)setDragging(false);}}
       onDrop={e=>{if(!e.dataTransfer.types.includes('Files'))return;e.preventDefault();dragDepth.current=0;setDragging(false);stageFiles(Array.from(e.dataTransfer.files));}}>
       {dragging&&<div className="attachment-drop"><Paperclip size={24}/>{fileCopy.drop}</div>}
-      <header className="conversation-header"><h2 id="room-title"><MessagesSquare size={18}/> {copy.room}</h2></header>
+      {space?<SpaceContext space={space} language={language} onMain={goMain}/>:<header className="conversation-header"><h2 id="room-title" tabIndex={-1}><MessagesSquare size={18}/> {copy.room}</h2></header>}
       <audio ref={listenAudio} hidden preload="none"/>
       <span role="status" className="sr-only">{listening?.phase==='failed'?messageListenCopy[language].failed:listening?.phase==='retry'?messageListenCopy[language].retry:''}</span>
-      <div className="timeline" ref={timeline} role="log" aria-label={copy.room} tabIndex={0} onLoadCapture={syncStickyTimeline} onScroll={e=>{
+      <div className="timeline" ref={timeline} role="log" aria-labelledby="room-title" tabIndex={0} onLoadCapture={syncStickyTimeline} onScroll={e=>{
         const a=e.currentTarget,extent=a.scrollHeight-a.clientHeight;
         // Resizing the viewport or loading an image can also emit scroll events.
         if (extent===scrollExtent.current) stick.current=extent-a.scrollTop<40;
         else syncStickyTimeline();
       }}
         onWheel={e=>{if(e.deltaY>0)setCompact(true);}} onTouchMove={()=>{if(timeline.current?.scrollTop)setCompact(true);}}>
-        {state === 'loading' && <p className="hint room-state">{copy.loading}</p>}
+        {state === 'loading' && (waitingForSpace&&workspace.listState==='error'?<div className="room-state"><p role="status">{spacesCopy[language].failed}</p><button type="button" className="secondary" onClick={()=>void workspace.refresh()}>{copy.retry}</button></div>:<p className="hint room-state">{copy.loading}</p>)}
         {state === 'error' && <div className="room-state"><p role="status">{copy.failed}</p><button className="secondary" onClick={() => {setState('loading');setRetry(v => v+1);}}>{copy.retry}</button></div>}
-        {state==='ready' && !messages.length && !reply && <div className="empty"><span className="brand-mark"><Sparkles size={21}/></span><h3>{copy.cafe}</h3>{pending && <p>{thinking}</p>}</div>}
+        {state==='ready' && !messages.length && !reply && <div className="empty"><span className="brand-mark"><Sparkles size={21}/></span><h3 dir="auto">{space?spacesCopy[language].hello(space.title):copy.cafe}</h3>{pending && <p>{thinking}</p>}</div>}
         {nextCursor && <div className="timeline-history"><button ref={olderButton} className="secondary" type="button" aria-disabled={olderState==='loading'} onClick={()=>void loadOlder()}>{copy.loadOlder}</button><span role="status">{olderState==='loading'?copy.loadingOlder:olderState==='error'?copy.olderFailed:null}</span></div>}
         {days.map(({message:m,day}) => {
           const text=sessionReplies[m.id]?.sessionText??m.content;
@@ -489,7 +530,9 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   </main>
   {settings && <SettingsDrawer providerLabel={providerLabel} lastModel={lastModel} saved={saved} hasPin={hasPin} biometrics={biometrics} onBio={onBio} close={() => {setSettings(null);setDraft(saved);}} preview={setDraft} onSave={c => {onSave(c);setDraft(c);}} onPin={onPin} onWipe={reset} privacyFirst={settings === 'privacy'} onLock={handleLock} lockDisabled={lockDisabled} onPulse={showPulse} onMirror={()=>{setSettings(null);setDraft(saved);setMirror(true);}}/>}
   {mirror && <MemoryMirror companionName={saved.name} hasPin={hasPin} visualMemory={visualMemory} onClose={()=>setMirror(false)}/>}
-  {call&&<VoiceCall language={language} name={saved.name} gender={saved.gender} avatar={saved.avatar} aura={saved.aura} reducedMotion={saved.reducedMotion} onClose={closeCall} onMessages={addVoiceMessages}/>}
+  {call&&spaceId==='main'&&<VoiceCall language={language} name={saved.name} gender={saved.gender} avatar={saved.avatar} aura={saved.aura} reducedMotion={saved.reducedMotion} onClose={closeCall} onMessages={addVoiceMessages}/>}
+  {switcher&&<SpacesDrawer workspace={workspace} language={language} onClose={()=>setSwitcher(false)}/>}
+  {callNotice&&<SpaceCallNotice language={language} cancel={()=>setCallNotice(false)} onMain={goMain}/>}
   </div>;
 }
 

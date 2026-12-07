@@ -7,14 +7,15 @@ import type { VisualMemoryRpcFunctions } from '@/lib/memory/visual';
 import type { Reaction } from '@/lib/timeline/reactions';
 import type { VoicePresetId } from '@/lib/voice/voices';
 import type { Source } from '@/lib/ai/live-search';
+import type { Space, SpaceFields, SpacePatch } from '@/lib/spaces/contracts';
 
 type Table<Row, Insert = Partial<Row>, Update = Partial<Row>> = { Row: Row; Insert: Insert; Update: Update; Relationships: [] };
 type Rpc<Args, Returns> = { Args: Args; Returns: Returns };
 export type Profile = { user_id: string; nickname: string; user_gender: Gender; preferred_language: Language; preferred_theme: Theme; biometrics_enabled: boolean; onboarding_completed: boolean; created_at: string; updated_at: string };
 export type Settings = { user_id: string; companion_name: string; companion_gender: Gender; avatar_preset: Avatar; aura_color: Aura; personality_tuner:PersonalityTuner; reduced_motion:boolean; voice_preset:VoicePresetId|null; surprise_voice_notes:boolean; updated_at: string };
-export type Message = { id: string; role: 'user' | 'assistant'; content: string; mood_tag: string; created_at: string; attachments?:Attachment[]; user_reaction?:Reaction|null; companion_reaction?:Reaction|null; reply_to_message_id?:string|null; reply_to_preview?:string|null; voice_note?:boolean; search_sources?:Source[] };
+export type Message = { id: string; role: 'user' | 'assistant'; content: string; mood_tag: string; created_at: string; attachments?:Attachment[]; user_reaction?:Reaction|null; companion_reaction?:Reaction|null; reply_to_message_id?:string|null; reply_to_preview?:string|null; voice_note?:boolean; search_sources?:Source[]; space_id?:string|null };
 type BeginChatArgs = {p_id:string;p_mode:'message'|'first_encounter'|'retry';p_content:string|null;p_message_id:string|null;p_attachments?:Attachment[]};
-type BeginChatResult = {status:'ok'|'busy'|'not_empty'|'nothing_to_retry'|'unauthorized'|'invalid';message?:Message|null};
+type BeginChatResult = {status:'ok'|'busy'|'not_empty'|'nothing_to_retry'|'unauthorized'|'invalid'|'space_unavailable';message?:Message|null};
 type FinishChatArgs = {p_id:string;p_content:string|null;p_mood:string|null};
 export type ChatReactionResult = Message & {reacted_message_id?:string;companion_reaction_applied?:Reaction};
 export type MessageReactionResult = {id:string;user_reaction:Reaction|null};
@@ -25,6 +26,7 @@ type ChallengeArgs = { p_session: string; p_kind: 'enroll' | 'unlock' };
 export type Database = { public: { Tables: {
   user_profiles: Table<Profile>; companion_settings: Table<Settings>;
   messages: Table<Message & { user_id: string }, { role: Message['role']; content: string }>;
+  spaces: Table<Omit<Space,'message_count'>,SpaceFields&{user_id:string},SpacePatch>;
 }; Views: Empty; Functions: {
   complete_onboarding: Rpc<CompanionArgs & { p_language: Language; p_theme: Theme; p_pin: string | null }, undefined>;
   save_companion: Rpc<CompanionArgs & {p_personality_tuner:PersonalityTuner;p_reduced_motion:boolean;p_voice_preset:VoicePresetId|null;p_surprise_voice_notes?:boolean}, undefined>;
@@ -32,6 +34,10 @@ export type Database = { public: { Tables: {
   change_privacy_pin: Rpc<{ p_current: string | null; p_new: string | null }, PinResult>;
   wipe_user_memory: Rpc<Empty, undefined>;
   list_messages: Rpc<{p_before_at?:string|null;p_before_id?:string|null;p_limit?:number|null},MessagePage>;
+  list_scoped_messages: Rpc<{p_space_id:string|null;p_before_at?:string|null;p_before_id?:string|null;p_limit?:number|null},MessagePage>;
+  list_spaces: Rpc<Empty,Space[]>;
+  archive_space: Rpc<{p_space_id:string;p_fields?:Omit<SpacePatch,'is_archived'>},Space|null>;
+  delete_space: Rpc<{p_space_id:string},{attachments:Attachment[]}|null>;
   get_hot_memory: Rpc<Empty, HotMemory>;
   apply_memory: Rpc<{ p_revision:string; p_source_message_id:string; p_patch:MemoryPatch }, ApplyMemoryResult>;
   vault_save: Rpc<{ p_revision:string; p_turn_id:string; p_title:string; p_content:string }, VaultSaveResult>;
@@ -39,6 +45,7 @@ export type Database = { public: { Tables: {
   begin_chat: Rpc<BeginChatArgs, BeginChatResult>;
   begin_chat_reply: Rpc<BeginChatArgs & {p_reply_to_message_id:string|null}, BeginChatResult>;
   begin_chat_note: Rpc<BeginChatArgs & {p_reply_to_message_id:string|null;p_voice_note:boolean}, BeginChatResult>;
+  begin_scoped_chat: Rpc<BeginChatArgs & {p_space_id:string|null;p_reply_to_message_id:string|null;p_voice_note:boolean}, BeginChatResult>;
   begin_voice_chat: Rpc<{p_id:string;p_content:string;p_message_id:string;p_call_id:string}, {status:'ok'|'busy'|'unauthorized'|'invalid'|'nothing_to_retry'|'completed';message?:Message|null;reply?:Message|null}>;
   get_message_upload: Rpc<{p_storage_path:string},Attachment|null>;
   finish_chat: Rpc<FinishChatArgs, Message|null>;

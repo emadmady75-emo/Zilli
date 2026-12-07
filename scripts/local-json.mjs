@@ -11,8 +11,9 @@ const memoryTables=['mared_private.memory_state','mared_private.memory_receipts'
 const pulseTables=['public.push_subscriptions','mared_private.pulse_deliveries','public.pulse_logs'];
 const visualTables=['mared_private.visual_memories'];
 const voiceTables=['mared_private.voice_calls','mared_private.voice_call_exchanges'];
-const optionalGroups=[memoryTables,pulseTables,visualTables,voiceTables];
-const tables=[...existingTables,...optionalGroups.flat()];
+const spaceTables=['public.spaces','public.space_tasks'];
+const optionalGroups=[memoryTables,pulseTables,visualTables,voiceTables,spaceTables];
+const tables=[...existingTables.filter(t=>t!=='public.messages'),spaceTables[0],'public.messages',spaceTables[1],...memoryTables,...pulseTables,...visualTables,...voiceTables];
 export async function readSnapshot(path) {
   let file;
   try {file=await readFile(path,'utf8');} catch(e){if(e.code==='ENOENT')return null;throw e;}
@@ -36,19 +37,24 @@ export async function restoreSnapshot(db,data) {
     upgraded=true;
     return {...companionDefaults,...row};
   });
-  const messageDefaults={attachments:[],user_reaction:null,companion_reaction:null,reply_to_message_id:null,reply_to_preview:null,voice_note:false,search_sources:[]};
+  const messageDefaults={attachments:[],user_reaction:null,companion_reaction:null,reply_to_message_id:null,reply_to_preview:null,voice_note:false,search_sources:[],space_id:null};
   const messages=data.tables['public.messages'].map(row=>{
     if(Object.keys(messageDefaults).every(key=>Object.hasOwn(row,key))) return row;
     upgraded=true;
     return {...messageDefaults,...row};
   });
+  const visual=(data.tables['mared_private.visual_memories']??[]).map(row=>{
+    if(Object.hasOwn(row,'space_id'))return row;
+    upgraded=true;
+    return {...row,space_id:null};
+  });
   await db.transaction(async tx=>{
     for(const t of tables) {
       const stored=data.tables[t]??[];
       // Restoring all messages in one statement lets the self-FK resolve forward references.
-      const rows=t==='public.user_profiles'?profiles:t==='public.companion_settings'?companions:t==='public.messages'?messages:stored;
+      const rows=t==='public.user_profiles'?profiles:t==='public.companion_settings'?companions:t==='public.messages'?messages:t==='mared_private.visual_memories'?visual:stored;
       if(rows.length) {
-        const columns=t==='mared_private.visual_memories'?'id,user_id,message_id,attachment_id,kind,title,summary,created_at':null;
+        const columns=t==='mared_private.visual_memories'?'id,user_id,message_id,attachment_id,kind,title,summary,created_at,space_id':null;
         await tx.query(`insert into ${t}${columns?`(${columns})`:''} select ${columns??'*'} from jsonb_populate_recordset(null::${t},$1::jsonb)`,[JSON.stringify(rows)]);
       }
     }

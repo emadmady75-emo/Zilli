@@ -15,11 +15,15 @@ for (const name of ['get_memory_mirror','update_memory_mirror','get_memory_vault
 for (const name of ['soul_export','soul_import','list_messages','get_message_upload','prepare_visual_memory','list_visual_memories','delete_visual_memory','browse_visual_memories']) allowedRpc.add(name);
 for (const name of ['begin_voice_chat','finish_voice_chat','prepare_voice_summary','begin_chat_reply','finish_chat_reaction','toggle_message_reaction','begin_chat_note','finish_chat_note']) allowedRpc.add(name);
 for (const name of ['list_messages','get_message_upload','list_visual_memories','browse_visual_memories']) readOnlyRpc.add(name);
+for (const name of ['list_spaces','list_scoped_messages','begin_scoped_chat','archive_space','delete_space']) allowedRpc.add(name);
+for (const name of ['list_spaces','list_scoped_messages']) readOnlyRpc.add(name);
 const serviceFns={
   '/rest/v1/rpc/commit_visual_memory':['commit_visual_memory',['p_user_id','p_revision','p_message_id','p_attachment_id','p_title','p_summary']],
   '/rest/v1/rpc/commit_voice_summary':['commit_voice_summary',['p_user_id','p_call_id','p_capture','p_card','p_next_step_ids']],
 };
 const selection = /^[a-z_]+(?:,[a-z_]+)*$/;
+const uuidFilter=/^eq\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const spaceFields=new Set(['user_id','title','goal','icon','color']);
 export async function fixture({ dataDir, jsonPath } = {}) {
   const sid = randomUUID();
   const apiKey = randomBytes(32).toString('base64url');
@@ -70,7 +74,7 @@ export async function fixture({ dataDir, jsonPath } = {}) {
       if(!ready) await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8'));
     }
     if(!attachmentChat) await db.exec(await readFile(new URL('../supabase/migrations/011_attachments.sql',import.meta.url),'utf8'));
-    const {rows:[{ready:attachmentProjection}]}=await db.query("select position('m.attachments' in pg_get_functiondef('public.list_messages(timestamptz,uuid,integer)'::regprocedure))>0 ready");
+    const {rows:[{ready:attachmentProjection}]}=await db.query("select to_regprocedure('public.list_scoped_messages(timestamptz,uuid,integer,uuid)') is not null or position('m.attachments' in pg_get_functiondef('public.list_messages(timestamptz,uuid,integer)'::regprocedure))>0 ready");
     if(!attachmentProjection) await db.exec(await readFile(new URL('../supabase/migrations/012_attachment_projections.sql',import.meta.url),'utf8'));
     for(const [signature,file] of [['save_companion(text,text,text,text,text,text,jsonb,boolean)','013_personality_tuner.sql'],['list_visual_memories()','014_visual_memories.sql'],['prepare_voice_summary(uuid)','015_voice_calls.sql'],['toggle_message_reaction(uuid,text)','016_reactions_and_reply.sql']]) {
       const {rows:[{ready}]}=await db.query('select to_regprocedure($1) is not null ready',[`public.${signature}`]);
@@ -80,6 +84,8 @@ export async function fixture({ dataDir, jsonPath } = {}) {
     if(!casting) await db.exec(await readFile(new URL('../supabase/migrations/017_voice_casting.sql',import.meta.url),'utf8'));
     const {rows:[{ready:notes}]}=await db.query("select to_regprocedure('public.finish_chat_note(uuid,text,text,text,boolean,jsonb)') is not null ready");
     if(!notes) await db.exec(await readFile(new URL('../supabase/migrations/018_message_voice_notes.sql',import.meta.url),'utf8'));
+    const {rows:[{ready:scopes}]}=await db.query("select to_regprocedure('public.begin_scoped_chat(uuid,text,text,uuid,uuid,boolean,jsonb,uuid)') is not null ready");
+    if(!scopes) await db.exec(await readFile(new URL('../supabase/migrations/019_spaces_and_tasks.sql',import.meta.url),'utf8'));
     const upgraded=snapshot && await restoreSnapshot(db,snapshot);
     await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${uid}',false), set_config('request.jwt.claim.session_id','${sid}',false);`);
     if (jsonPath && (!snapshot || upgraded)) await writeSnapshot(db,jsonPath);
@@ -149,16 +155,41 @@ export async function fixture({ dataDir, jsonPath } = {}) {
       }
       const table=path.split('/').at(-1), select=u.searchParams.get('select');
       const single=(req.headers.accept ?? '').includes('application/vnd.pgrst.object');
+      if (path==='/rest/v1/spaces' && ['GET','POST','PATCH'].includes(method) && (select==='*'||selection.test(select))) {
+        const id=u.searchParams.get('id'), owner=u.searchParams.get('user_id'), active=u.searchParams.get('is_archived');
+        if ((id!==null&&!uuidFilter.test(id))||(owner!==null&&!uuidFilter.test(owner))||(active!==null&&active!=='eq.false')) return result({message:'Unsupported Space filter'},400);
+        const keys=Object.keys(body), params=method==='GET'?[]:Object.values(body);
+        const idWhere=id?` and id=$${params.push(id.slice(3))}::uuid`:'';
+        const ownerWhere=owner?` and user_id=$${params.push(owner.slice(3))}::uuid`:'';
+        const activeWhere=active?' and not is_archived':'';
+        let rows;
+        if(method==='POST') {
+          if(!keys.length||keys.some(key=>!spaceFields.has(key))||id||owner||active) return result({message:'Unsupported Space insert'},400);
+          rows=await values(`insert into public.spaces (${keys.join(',')}) values (${keys.map((_,i)=>`$${i+1}`).join(',')}) returning ${select}`,params);
+          await persist();
+        } else if(method==='PATCH') {
+          if(!id||!keys.length||keys.some(key=>!spaceFields.has(key)||key==='user_id')) return result({message:'Unsupported Space update'},400);
+          rows=await values(`update public.spaces set ${keys.map((key,i)=>`${key}=$${i+1}`).join(',')} where user_id=auth.uid()${idWhere}${ownerWhere}${activeWhere} returning ${select}`,params);
+          await persist();
+        } else {
+          rows=await values(`select ${select} from public.spaces where user_id=auth.uid()${idWhere}${ownerWhere}${activeWhere}`,params);
+        }
+        if(single&&rows.length!==1)return result({message:'No row',details:'The result contains 0 rows',code:'PGRST116'},406);
+        return result(single?rows[0]:rows,method==='POST'?201:200);
+      }
       if (method==='GET' && ['user_profiles','companion_settings','messages'].includes(table) && selection.test(select)) {
         const requestedLimit=u.searchParams.get('limit');
         const limit=requestedLimit && /^\d{1,3}$/.test(requestedLimit)?Math.min(Number(requestedLimit),100):100;
         const idFilter=table==='messages'?u.searchParams.get('id'):null;
         const roleFilter=table==='messages'?u.searchParams.get('role'):null;
-        if (idFilter!==null && !/^eq\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(idFilter)) return result({message:'Unsupported message id filter'},400);
+        const scopeFilter=table==='messages'?u.searchParams.get('space_id'):null;
+        if (idFilter!==null && !uuidFilter.test(idFilter)) return result({message:'Unsupported message id filter'},400);
         if (roleFilter!==null && !['eq.user','eq.assistant'].includes(roleFilter)) return result({message:'Unsupported message role filter'},400);
+        if (scopeFilter!==null && scopeFilter!=='is.null' && !uuidFilter.test(scopeFilter)) return result({message:'Unsupported message Space filter'},400);
         const params=idFilter?[idFilter.slice(3)]:[];
         const roleWhere=roleFilter?` and role=$${params.push(roleFilter.slice(3))}`:'';
-        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${idFilter?' and id=$1::uuid':''}${roleWhere}${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`,params);
+        const scopeWhere=scopeFilter==='is.null'?' and space_id is null':scopeFilter?` and space_id=$${params.push(scopeFilter.slice(3))}::uuid`:'';
+        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${idFilter?' and id=$1::uuid':''}${roleWhere}${scopeWhere}${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`,params);
         if (single && rows.length!==1) return result({message:'No row',details:'The result contains 0 rows',code:'PGRST116'},406);
         return result(single ? rows[0] : rows);
       }

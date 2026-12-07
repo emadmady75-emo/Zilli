@@ -1,5 +1,6 @@
 import { webcrypto } from 'node:crypto';
 import { findVoicePreset } from '../voice/voices.ts';
+import { spaceColors, spaceIcons } from '../spaces/contracts.ts';
 
 export const maxSoulFile=48*1024*1024;
 const maxPlaintext=36*1024*1024-4096;
@@ -31,9 +32,42 @@ function validPayload(value:unknown):value is {schemaVersion:1;app:'Zilli';expor
     &&rows(o,100_000,r=>text(r.topic,24_000,1)&&(r.context===null||text(r.context,24_000))&&inSet(r.status,'open','resolved')&&(r.follow_up_at===null||timestamp(r.follow_up_at))&&timestamp(r.updated_at))
     &&rows(b,100_000,r=>text(r.area,24_000,1)&&Number.isInteger(r.priority)&&Number(r.priority)>0&&Number(r.priority)<=2147483647&&typeof r.resolved==='boolean')
     &&rows(v,100_000,r=>text(r.title,24_000,1)&&text(r.content,100_000,1)&&preferences(r.tags))
-    &&rows(m,200_000,r=>inSet(r.role,'user','assistant')&&text(r.content,8000)&&[...(r.content as string)].length<=4000&&text(r.mood_tag,1000)
+    &&Array.isArray(m)&&rows(m,200_000,r=>inSet(r.role,'user','assistant')&&text(r.content,8000)&&[...(r.content as string)].length<=4000&&text(r.mood_tag,1000)
       &&validMessageMetadata(r)&&validAttachments(r.attachments)
-      &&(!!(r.content as string).trim()||(r.role==='user'&&r.content===''&&Array.isArray(r.attachments)&&r.attachments.length>0)));
+      &&(!!(r.content as string).trim()||(r.role==='user'&&r.content===''&&Array.isArray(r.attachments)&&r.attachments.length>0)))
+    &&validSpacePayload(value.data,m);
+}
+
+function validSpacePayload(data:Record<string,unknown>,messages:Record<string,unknown>[]) {
+  const hasSpaces=Object.hasOwn(data,'spaces')||Object.hasOwn(data,'space_tasks');
+  if(!hasSpaces)return messages.every(m=>m.space_id==null);
+  const bounded=(v:unknown,max:number,min=0)=>text(v,max*2,min)&&[...(v as string)].length<=max;
+  const spaceIds=new Set<string>();
+  if(!rows(data.spaces,200_000,s=>{
+    if(!bounded(s.title,80,1)||(s.goal!==null&&!bounded(s.goal,280))||!inSet(s.icon,...spaceIcons)||!inSet(s.color,...spaceColors)
+      ||typeof s.is_archived!=='boolean'||!timestamp(s.updated_at))return false;
+    const id=(s.id as string).toLowerCase();
+    if(spaceIds.has(id))return false;
+    spaceIds.add(id);
+    return true;
+  }))return false;
+  const scopes=new Map<string,unknown>();
+  for(const message of messages){
+    const id=(message.id as string).toLowerCase();
+    const scope=message.space_id;
+    if(scopes.has(id)||(scope!=null&&(!uuid(scope)||!spaceIds.has((scope as string).toLowerCase()))))return false;
+    scopes.set(id,scope==null?null:(scope as string).toLowerCase());
+  }
+  const taskIds=new Set<string>();
+  return rows(data.space_tasks,200_000,t=>{
+    const id=(t.id as string).toLowerCase();
+    if(taskIds.has(id)||!uuid(t.space_id)||!bounded(t.title,400,1)||!inSet(t.status,'todo','done')
+      ||(t.due_date!==null&&!bounded(t.due_date,64))||!timestamp(t.updated_at))return false;
+    const scope=(t.space_id as string).toLowerCase();
+    if(!spaceIds.has(scope)||(t.source_message_id!==null&&(!uuid(t.source_message_id)||scopes.get((t.source_message_id as string).toLowerCase())!==scope)))return false;
+    taskIds.add(id);
+    return true;
+  });
 }
 
 function validMessageMetadata(row:Record<string,unknown>) {

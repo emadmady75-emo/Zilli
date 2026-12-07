@@ -1,4 +1,6 @@
 import type { MessageCursor, MessagePage } from '../../../lib/timeline/messages.ts';
+import { parseSpaceId } from '../../../lib/spaces/contracts.ts';
+import { SpaceTimelineUnavailable } from '../../../lib/timeline/server.ts';
 
 const headers={'Cache-Control':'private, no-store','Cross-Origin-Resource-Policy':'same-origin'};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,10 +14,14 @@ function validTimestamp(stamp: string) {
   return year>0 && day<=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31][month-1];
 }
 
-export function messagesHandler(readPage: (cursor: MessageCursor | null, limit:number) => Promise<MessagePage | null>) {
+
+export function messagesHandler(readPage: (cursor: MessageCursor | null, limit:number,spaceId:string|null) => Promise<MessagePage | null>) {
   return async (request: Request) => {
     const issue=(code: string,status: number)=>Response.json({code},{status,headers});
     const query=new URL(request.url).searchParams;
+    const scopes=query.getAll('spaceId');
+    const spaceId=parseSpaceId(scopes[0]);
+    if(scopes.length>1||spaceId===undefined)return issue('invalid_space',400);
     const at=query.getAll('beforeAt'), ids=query.getAll('beforeId');
     const compact=query.getAll('before'), limits=query.getAll('limit');
     if(limits.length>1||limits.some(limit=>!/^([1-9]\d?|100)$/.test(limit)))return issue('invalid_limit',400);
@@ -33,8 +39,8 @@ export function messagesHandler(readPage: (cursor: MessageCursor | null, limit:n
       cursor={created_at:at[0],id:ids[0]};
     }
     try {
-      const page=await readPage(cursor,limit);
+      const page=await readPage(cursor,limit,spaceId);
       return page?Response.json({...page,hasMore:page.nextCursor!==null},{headers}):issue('unauthorized',401);
-    } catch {return issue('unavailable',503);}
+    } catch(error) {return error instanceof SpaceTimelineUnavailable?issue('space_unavailable',404):issue('unavailable',503);}
   };
 }

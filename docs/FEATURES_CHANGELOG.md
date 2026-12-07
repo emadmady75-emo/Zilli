@@ -1,6 +1,6 @@
 # Zilli — سجلّ ميزات المنتج | Product Feature Changelog
 
-**Sprint 1–9B · سجلّ حيّ / Living changelog**
+**Sprint 1–10A · سجلّ حيّ / Living changelog**
 
 Zilli مساحة للدردشة والمكالمات بالعربي المصري: تفتكر اللي يهمّك، وتديك تحكّم في اللي بتفتكره وفي طريقة الكلام معاك.
 
@@ -51,6 +51,9 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 
 ## ٥. تجربة عربية على الموبايل والكمبيوتر | Arabic-first across screens
 
+- **Sprint 10A — الدخول باستخدام Google.** اختَر Google أو البريد وكلمة السر. أول مرة، اسم Google بيتقترح كاسم تقدر تعدّله في إعداد ظلك؛ الحساب المكتمل بيرجع للغرفة الرئيسية. **EN:** Google OAuth alongside email/password, with editable first-time onboarding and direct return for onboarded accounts.
+- **Sprint 10A — مساحات العمل.** الغرفة الرئيسية بتفضل بيت المحادثة، ولكل مشروع مساحة مستقلة بهدف وأيقونة ولون وسجل خاص بيها. افتح المساحات من الهيدر من غير ما تختفي الكتابة على الموبايل. **EN:** Main Room plus separate project conversations, with a compact switcher, editable briefs, and archive/delete controls. Task storage is prepared; task UI is deferred.
+
 - **بحلول Sprint 6 — واجهة قابلة للتثبيت.** واجهة عربي RTL أو إنجليزي، ومظهر فاتح أو داكن، ومشهد متحرك لظلّك مع خيار تقليل الحركة. تطبيق ويب قابل للتثبيت حسب دعم المتصفح؛ عامل الخدمة لا يخزّن الدردشة. أصول شعار Z وأيقونة التثبيت موجودة بالفعل في خط الأساس. [اختبارات الهوية](../tests/zilli-brand.test.mjs) · [اختبار المشهد](../tests/sprint6-stage-browser.mjs). **EN:** Bilingual RTL/LTR PWA, dark/light themes and an animated stage with reduced-motion controls; no service-worker chat caching.
 - **Sprint 8.6 · تحقّق محلي — واجهة محادثة مصمَّمة للموبايل.** صف علوي واحد لـ`Zilli` وزر المكالمة والمرآة والإعدادات، مع إخراج الأدوات الثانوية من الصف. مشهد الظل يبدأ كشريط مطوي؛ عند فتحه يظل ارتفاعه محدودًا. سجل الرسائل هو اللي بيتحرّك، ومحرّر الرسالة والمشبك والإرسال يفضلوا في الأسفل مع مراعاة الحافة الآمنة للشاشة. سطح المكتب يحتفظ بتقسيم يقارب الثلث للمشهد والثلثين للدردشة. **EN:** Single-row mobile header, default-collapsed stage, independently scrolling timeline and safe-area composer; desktop retains its split.
 - **Sprint 8.6 · تحقّق محلي — اسم ثابت وصوت واحد للعلامة.** شعار `Zilli` بالحروف الإنجليزية في الواجهة وتسجيل الدخول والإعداد الأول والتثبيت، حتى بالعربي. تسمية «ظلّك» و«الظل» في النص العربي، ومنها «اتكلم مع ظلّك من غير كتابة.» **EN:** Consistent `Zilli` wordmark and install name, with “your shadow” terminology across localized copy.
@@ -73,6 +76,7 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 | 8.7 | `4ebf7f1` · [تجاوز حد البحث](../tests/waterfall.test.mjs) · [تبديل مسار الصوت وإعادة المحاولة](../tests/sprint7-browser.mjs) |
 | 9A | `ec6ca3c` · [اختيار صوت ظلّك `017`](../supabase/migrations/017_voice_casting.sql) · [توكن Gemini Live](../tests/voice-live-token.test.mjs) |
 | 9B | [ترحيل `018`](../supabase/migrations/018_message_voice_notes.sql) · [بحث الشات](../tests/chat-serper-route.test.mjs) · [حفظ الصوت والمصادر](../tests/message-voice-notes-sql.test.mjs) · [اختبار Chromium](../tests/sprint9b-chat-controls-browser.mjs) |
+| 10A | [ترحيل `019`](../supabase/migrations/019_spaces_and_tasks.sql) · [عزل المحادثة](../tests/sprint10a-scoped-chat.test.mjs) · [اختبار OAuth](../tests/google-oauth.test.mjs) · [اختبار المساحات في Chromium](../tests/sprint10a-spaces-browser.mjs) |
 
 ## حدود التحقق | Verification and release gates
 
@@ -80,6 +84,7 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 - **قبول 8.6 / Sprint 8.6 acceptance.** على تغييرات Sprint 8.6 المحلية فوق `511cade`، نجحت 65 حالة اختبار مستهدفة، و`tsc --noEmit`، و`npm run build`. نجحت حالات [الموبايل وسطح المكتب](../tests/sprint86-mobile-browser.mjs) الخمس في Chromium، ومنها صف عربي واحد بكلمة `Zilli`، مشهد مطوي عند الفتح، ومحرّر ومشبك وإرسال ظاهرون دون تمرير الصفحة. تحقّق [اختبار المكالمة](../tests/voice-client-browser.mjs) عند ‎390×844 من النص العربي، ووضع الصوت، وتوصيل Wake Lock بواجهات تجريبية. نجح كذلك [اختبار التطبيق المبني](../tests/browser.mjs). **EN:** 65 targeted tests, typecheck, build, five Chromium layout cases, a synthetic 390×844 call smoke test, and the bundled workspace regression passed. This is local verification, not physical Safari acceptance.
 - **قبول 9A / Sprint 9A checks.** نجح 138 اختبارًا مستهدفًا، وفحص TypeScript، والـbuild، واختبار المحادثة في Chromium بمزوّد تجريبي. رجّع `gemini-3.8-flash-lite-tts` ‏`200` وصوت WAV صالحًا عبر مسار Listen بصوت `Kore` في اختبار محلي مباشر. رجّع Serper ‏`403` دون نتائج. **EN:** 138 targeted tests, typecheck, build, and the Chromium chat regression passed. Live Gemini TTS WAV confirmed; Serper rejected the configured credential. Live search and physical Safari playback remain unverified.
 - **خارج هذا التحقق / Not verified here.** تشغيل الإشعارات المجدول، مصادقة البريد وعزل الملفات على الاستضافة، وسلوك الصوت والقفل والميكروفون على iPhone/Safari بوابات تحقق منفصلة. **EN:** Scheduled push, hosted Auth/storage, and physical Safari acceptance remain separate gates.
-- **قبول 9B / Sprint 9B checks.** نجح محليًا 121 اختبارًا مستهدفًا، وفحص TypeScript، وبناء الإنتاج، واختبار Chromium بميكروفون وصوت تجريبيين. اختبار Serper المباشر بالمفتاح المحلي رجّع `403`، لذلك نجاح البحث الحي غير مثبت. الترحيل `018` مختبر محليًا ولم يُطبّق على الاستضافة. **EN:** 121 targeted tests, typecheck, production build and offline Chromium passed. Local Serper returned 403; hosted migration and device testing are pending.
+- **قبول 9B / Sprint 9B checks.** نجح محليًا 121 اختبارًا مستهدفًا، وفحص TypeScript، وبناء الإنتاج، واختبار Chromium بميكروفون وصوت تجريبيين. اختبار Serper المباشر بالمفتاح المحلي رجّع `403`. بعد تأكيد تطبيق `018`، اكتمل نشر `d62b179`؛ نجاح البحث على الاستضافة واختبار جهاز iPhone الفعلي لم يُتحقَّق منهما. **EN:** 121 targeted tests, typecheck, build and offline Chromium passed. Vercel deployed `d62b179` after the owner applied `018`. Production search and physical iPhone playback remain unverified.
+- **قبول 10A / Sprint 10A checks.** نجحت 75 حالة اختبار مستهدفة، منها اختبارات توافق المكالمات وPulse والذاكرة البصرية، وفحص TypeScript، وبناء إنتاجي معزول بلا أسرار. نجحت المساحات في Chromium ‏1440×900 و390×844، ونجحت واجهة Google بأوضاع العربية والإنجليزية والفاتح والداكن مع مزوّد تجريبي. لم يُطبّق `019` على الاستضافة، ولم يُختبر Google الحقيقي. **EN:** 75 targeted test cases, typecheck and a credential-free production build passed. Real Chromium verified workspace isolation, mobile layout, and the simulated Google flow. Hosted SQL and live Google sign-in are pending.
 
 **صيانة السجل / Maintenance:** أضف الميزة تحت ركيزتها، واربطها بترحيل أو commit أو اختبار، وسجّل نتيجة التحقق مع الإصدار والبيئة. لو رقم إطلاق ميزة غير ثابت، اكتب «بحلول Sprint …» بدل التخمين. **EN:** Add a pillar entry, an evidence anchor and the exact verification scope; use “by Sprint …” when the first release is unknown.

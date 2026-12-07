@@ -72,8 +72,8 @@ try {
   const noJs=await browser.newContext({javaScriptEnabled:false});
   const preHydration=await noJs.newPage();
   await preHydration.goto(`${origin}/login`);
-  assert.equal(await preHydration.locator('form').getAttribute('method'),'post');
-  assert.equal(await preHydration.locator('button[type=submit]').isDisabled(),true);
+  assert.equal(await preHydration.locator('form.fields').getAttribute('method'),'post');
+  assert.equal(await preHydration.locator('form.fields button[type=submit]').isDisabled(),true);
   await noJs.close();
   const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce',timezoneId:'Africa/Cairo'});
   await installStageProbe(context);

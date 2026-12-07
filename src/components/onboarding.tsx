@@ -2,6 +2,7 @@
 import { useState, useTransition } from 'react';
 import { ArrowRight, Shield } from 'lucide-react';
 import { finishOnboarding } from '@/app/actions';
+import { NICKNAME_MAX_LENGTH } from '@/lib/auth/nickname';
 import { defaultName, isPin, normalizeDigits, validCompanion, type Companion } from '@/lib/preferences';
 import { PublicHeader, ZilliLogo } from './brand';
 import { CompanionFields } from './companion-fields';
@@ -9,11 +10,11 @@ import { CompanionStage } from './companion-stage';
 import { useLanguage } from './language-provider';
 import { UserGenderField } from './user-gender-field';
 
-export function Onboarding() {
+export function Onboarding({ initialNickname = '' }: { initialNickname?: string }) {
   const { copy, language, theme } = useLanguage();
   const [step,setStep] = useState(1);
   const [customName,setCustomName] = useState(false);
-  const [companion,setCompanion] = useState<Companion>(() => ({ nickname:'',userGender:'male',name:defaultName('male',language),gender:'male',avatar:'mared_classic',aura:'#6366F1' }));
+  const [companion,setCompanion] = useState<Companion>(() => ({ nickname:initialNickname,userGender:'male',name:defaultName('male',language),gender:'male',avatar:'mared_classic',aura:'#6366F1' }));
   const [pin,setPin] = useState('');
   const [feedback,setFeedback] = useState<keyof typeof copy | null>(null);
   const [pending,start] = useTransition();
@@ -37,7 +38,7 @@ export function Onboarding() {
         else if (step === 2) { if (validCompanion(preview)) setStep(3); else setFeedback('invalid'); }
         else save(false);
       }}>
-        {step === 1 && <><label>{copy.nickname}<input dir="auto" name="nickname" required maxLength={60} value={companion.nickname} onChange={e => setCompanion({...companion,nickname:e.target.value})}/></label>
+        {step === 1 && <><label>{copy.nickname}<input dir="auto" name="nickname" required maxLength={NICKNAME_MAX_LENGTH} value={companion.nickname} onChange={e => setCompanion({...companion,nickname:e.target.value})}/></label>
           <UserGenderField value={companion.userGender} onChange={userGender=>setCompanion({...companion,userGender})}/></>}
         {step === 2 && <CompanionFields value={preview} update={setCompanion} keepName={customName} onNameEdit={() => setCustomName(true)}/>}
         {step === 3 && <label>{copy.pin}<input name="pin" type="password" autoComplete="off" dir="ltr" inputMode="numeric" maxLength={4} value={pin} onChange={e => setPin(normalizeDigits(e.target.value).replace(/\D/g,''))}/></label>}

@@ -77,7 +77,7 @@ async function login(options) {
   await page.goto(`${origin}/login`);
   await page.locator('[name=email]').fill(demoAccount.email);
   await page.locator('[name=password]').fill(demoAccount.password);
-  await page.locator('.auth-card form button[type=submit]').click();
+  await page.locator('.auth-card form.fields button[type=submit]').click();
   await page.waitForURL(`${origin}/`, { timeout: 40_000 });
   await bubble(page, latest).waitFor({ timeout: 30_000 });
   return page;

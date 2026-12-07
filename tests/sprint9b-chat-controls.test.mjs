@@ -14,6 +14,15 @@ test('an explicit voice note uses JSON while ordinary sends and retries are unma
   assert.equal(JSON.parse(chatRequest({mode:'retry', messageId:'v1', voiceNote:true}).body).voiceNote, undefined);
 });
 
+test('chat preserves the active room for typed turns, multipart attachments, voice notes and retries', () => {
+  const spaceId='79000000-0000-4000-8000-000000000001';
+  assert.equal(JSON.parse(chatRequest({mode:'message',content:'hi',spaceId}).body).spaceId,spaceId);
+  assert.equal(chatRequest({mode:'message',spaceId,files:[new File(['fixture'],'note.txt')]}).body.get('spaceId'),spaceId);
+  assert.equal(JSON.parse(chatRequest({mode:'message',content:'voice',voiceNote:true,spaceId}).body).spaceId,spaceId);
+  assert.equal(JSON.parse(chatRequest({mode:'retry',messageId:'message',spaceId}).body).spaceId,spaceId);
+  assert.equal(JSON.parse(chatRequest({mode:'first_encounter',spaceId:'main'}).body).spaceId,'main');
+});
+
 test('Copy uses readable text, validated summaries and public search overlays, never vault text or internal tags', async () => {
   const { messageCopyText } = await import('../src/lib/timeline/message-copy.ts');
   assert.equal(messageCopyText(message('[[VOICE_NOTE]]\n**Hello!**\n- Nice work 🎉')), 'Hello!\n- Nice work 🎉');

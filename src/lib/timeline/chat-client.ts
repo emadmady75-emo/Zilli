@@ -7,12 +7,13 @@ export type ChatSubmission={
   replyToMessageId?:string;
   files?:File[];
   voiceNote?:boolean;
+  spaceId?:string;
 };
 
-export function chatRequest({mode,content,messageId,replyToMessageId,files,voiceNote}:ChatSubmission):Pick<RequestInit,'headers'|'body'> {
+export function chatRequest({mode,content,messageId,replyToMessageId,files,voiceNote,spaceId}:ChatSubmission):Pick<RequestInit,'headers'|'body'> {
   const fields={
     mode,content,messageId:mode==='message'?messageId:undefined,retryMessageId:mode==='retry'?messageId:undefined,
-    replyToMessageId:mode==='message'?replyToMessageId:undefined,
+    replyToMessageId:mode==='message'?replyToMessageId:undefined,spaceId,
     timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Africa/Cairo',clientIsoTime:new Date().toISOString(),
   };
   const marked=mode==='message'&&voiceNote===true;
