@@ -146,13 +146,13 @@ export class VoiceCallSession {
     }
   }
 
-  private async startLive(context:AudioContext,stream:MediaStream,withoutSearch=false) {
-    let searchEnabled=false;
+  private async startLive(context:AudioContext,stream:MediaStream,withoutTools=false) {
+    let toolsEnabled=false;
     try {
       this.syncMic();
-      const connection=await requestLiveToken(this.lifetime.signal,withoutSearch);
+      const connection=await requestLiveToken(this.lifetime.signal,withoutTools);
       if (!connection || this.closed) return;
-      searchEnabled=connection.searchEnabled===true;
+      toolsEnabled=connection.searchEnabled===true||connection.spaceTasksEnabled===true;
       // Never use playMeter here: its output goes to speakers, and Live also taps the microphone.
       const analyser=this.liveMeter=context.createAnalyser();
       analyser.fftSize=this.pcm.length;
@@ -183,7 +183,7 @@ export class VoiceCallSession {
       this.live=undefined;
       this.liveMeter?.disconnect();
       this.liveMeter=undefined;
-      if (searchEnabled && !withoutSearch) await this.startLive(context,stream,true);
+      if (toolsEnabled && !withoutTools) await this.startLive(context,stream,true);
     }
   }
 

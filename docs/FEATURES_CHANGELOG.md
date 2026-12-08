@@ -1,6 +1,6 @@
 # Zilli — سجلّ ميزات المنتج | Product Feature Changelog
 
-**Sprint 1–10A · سجلّ حيّ / Living changelog**
+**Sprint 1–10B · سجلّ حيّ / Living changelog**
 
 Zilli مساحة للدردشة والمكالمات بالعربي المصري: تفتكر اللي يهمّك، وتديك تحكّم في اللي بتفتكره وفي طريقة الكلام معاك.
 
@@ -53,6 +53,8 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 
 - **Sprint 10A — الدخول باستخدام Google.** اختَر Google أو البريد وكلمة السر. أول مرة، اسم Google بيتقترح كاسم تقدر تعدّله في إعداد ظلك؛ الحساب المكتمل بيرجع للغرفة الرئيسية. **EN:** Google OAuth alongside email/password, with editable first-time onboarding and direct return for onboarded accounts.
 - **Sprint 10A — مساحات العمل.** الغرفة الرئيسية بتفضل بيت المحادثة، ولكل مشروع مساحة مستقلة بهدف وأيقونة ولون وسجل خاص بيها. افتح المساحات من الهيدر من غير ما تختفي الكتابة على الموبايل. **EN:** Main Room plus separate project conversations, with a compact switcher, editable briefs, and archive/delete controls. Task storage is prepared; task UI is deferred.
+- **Sprint 10B — لوحة المشروع وأوامر المهام.** أضف مهمة بموعد اختياري، وعلّمها كمكتملة أو احذفها من داخل المساحة. الشات والفويس نوت يقدروا يضيفوا مهمة أو يكملوها بأمر صريح؛ تأكيد التنفيذ يظهر بعد الحفظ. مكالمات Gemini Live المُهيّأة تستخدم نفس الخدمة للمشروع المذكور في الكلام، مع استمرار المكالمة لو النموذج رفض الأدوات. **EN:** Persistent project checklist, text and voice-note actions with storage-backed receipts, and optional Gemini Live task routing with tool-free call fallback.
+- **حدّ ملفات المشروع / Project file limitation:** يستخدم هذا التسليم `019` كما هو، بلا ترحيل جديد. دوال الذاكرة البصرية الحالية لا تقرأ أو تثبّت ملفات داخل المساحات؛ اللوحة تعرض أن القسم غير متاح بدل خلطه بذاكرة الغرفة الرئيسية. **EN:** The existing private visual-memory RPCs are Main Room only; scoped pinning, previews and unpinning are not enabled by this release.
 
 - **بحلول Sprint 6 — واجهة قابلة للتثبيت.** واجهة عربي RTL أو إنجليزي، ومظهر فاتح أو داكن، ومشهد متحرك لظلّك مع خيار تقليل الحركة. تطبيق ويب قابل للتثبيت حسب دعم المتصفح؛ عامل الخدمة لا يخزّن الدردشة. أصول شعار Z وأيقونة التثبيت موجودة بالفعل في خط الأساس. [اختبارات الهوية](../tests/zilli-brand.test.mjs) · [اختبار المشهد](../tests/sprint6-stage-browser.mjs). **EN:** Bilingual RTL/LTR PWA, dark/light themes and an animated stage with reduced-motion controls; no service-worker chat caching.
 - **Sprint 8.6 · تحقّق محلي — واجهة محادثة مصمَّمة للموبايل.** صف علوي واحد لـ`Zilli` وزر المكالمة والمرآة والإعدادات، مع إخراج الأدوات الثانوية من الصف. مشهد الظل يبدأ كشريط مطوي؛ عند فتحه يظل ارتفاعه محدودًا. سجل الرسائل هو اللي بيتحرّك، ومحرّر الرسالة والمشبك والإرسال يفضلوا في الأسفل مع مراعاة الحافة الآمنة للشاشة. سطح المكتب يحتفظ بتقسيم يقارب الثلث للمشهد والثلثين للدردشة. **EN:** Single-row mobile header, default-collapsed stage, independently scrolling timeline and safe-area composer; desktop retains its split.
@@ -77,6 +79,7 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 | 9A | `ec6ca3c` · [اختيار صوت ظلّك `017`](../supabase/migrations/017_voice_casting.sql) · [توكن Gemini Live](../tests/voice-live-token.test.mjs) |
 | 9B | [ترحيل `018`](../supabase/migrations/018_message_voice_notes.sql) · [بحث الشات](../tests/chat-serper-route.test.mjs) · [حفظ الصوت والمصادر](../tests/message-voice-notes-sql.test.mjs) · [اختبار Chromium](../tests/sprint9b-chat-controls-browser.mjs) |
 | 10A | [ترحيل `019`](../supabase/migrations/019_spaces_and_tasks.sql) · [عزل المحادثة](../tests/sprint10a-scoped-chat.test.mjs) · [اختبار OAuth](../tests/google-oauth.test.mjs) · [اختبار المساحات في Chromium](../tests/sprint10a-spaces-browser.mjs) |
+| 10B | [اختبارات المهام وLive API](../tests/sprint10b-tasks.test.mjs) · [أدوات الشات](../tests/space-action-tools.test.mjs) · [Gemini Live](../tests/gemini-live-client.test.mjs) · [لوحة المشروع في Chromium](../tests/sprint10b-board-browser.mjs) · بلا ترحيل جديد للمهام |
 
 ## حدود التحقق | Verification and release gates
 
@@ -86,5 +89,7 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 - **خارج هذا التحقق / Not verified here.** تشغيل الإشعارات المجدول، مصادقة البريد وعزل الملفات على الاستضافة، وسلوك الصوت والقفل والميكروفون على iPhone/Safari بوابات تحقق منفصلة. **EN:** Scheduled push, hosted Auth/storage, and physical Safari acceptance remain separate gates.
 - **قبول 9B / Sprint 9B checks.** نجح محليًا 121 اختبارًا مستهدفًا، وفحص TypeScript، وبناء الإنتاج، واختبار Chromium بميكروفون وصوت تجريبيين. اختبار Serper المباشر بالمفتاح المحلي رجّع `403`. بعد تأكيد تطبيق `018`، اكتمل نشر `d62b179`؛ نجاح البحث على الاستضافة واختبار جهاز iPhone الفعلي لم يُتحقَّق منهما. **EN:** 121 targeted tests, typecheck, build and offline Chromium passed. Vercel deployed `d62b179` after the owner applied `018`. Production search and physical iPhone playback remain unverified.
 - **قبول 10A / Sprint 10A checks.** نجحت 75 حالة اختبار مستهدفة، منها اختبارات توافق المكالمات وPulse والذاكرة البصرية، وفحص TypeScript، وبناء إنتاجي معزول بلا أسرار. نجحت المساحات في Chromium ‏1440×900 و390×844، ونجحت واجهة Google بأوضاع العربية والإنجليزية والفاتح والداكن مع مزوّد تجريبي. لم يُطبّق `019` على الاستضافة، ولم يُختبر Google الحقيقي. **EN:** 75 targeted test cases, typecheck and a credential-free production build passed. Real Chromium verified workspace isolation, mobile layout, and the simulated Google flow. Hosted SQL and live Google sign-in are pending.
+
+- **قبول 10B / Sprint 10B checks.** نجح 140 اختبارًا مستهدفًا، و`tsc --noEmit` وبناء الإنتاج وفحص الترحيلات الـ19 بلا تغييرات SQL. أثبت Chromium على 1440×900 و390×844 بقاء المهام بعد إعادة التحميل والحفاظ على صف الهيدر وشريط الكتابة. اختُبر Gemini Live بمحاكاة النقل فقط، وليس بمكالمة حية أو على الاستضافة. **EN:** 140 targeted tests, typecheck, production build and unchanged migration bundle passed; Chromium verified persistent task CRUD and responsive shell. Live testing was synthetic only; no hosted change.
 
 **صيانة السجل / Maintenance:** أضف الميزة تحت ركيزتها، واربطها بترحيل أو commit أو اختبار، وسجّل نتيجة التحقق مع الإصدار والبيئة. لو رقم إطلاق ميزة غير ثابت، اكتب «بحلول Sprint …» بدل التخمين. **EN:** Add a pillar entry, an evidence anchor and the exact verification scope; use “by Sprint …” when the first release is unknown.

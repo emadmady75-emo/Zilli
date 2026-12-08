@@ -119,6 +119,152 @@ const failureResponse = (id, name = 'web_search') => ({ toolResponse: { function
   id, name, response: { error: 'search_unavailable' },
 }] } });
 
+const taskTool = (id, args={}) => ({ id, name:'manage_space_task', args:{action:'create_task',spaceName:'العيادات',title:'أكلم دكتور أحمد',dueDate:'بكرة',...args} });
+const spokenTask = 'سجلي مهمة في مشروع العيادات إني أكلم دكتور أحمد بكرة.';
+const taskReceipt = {status:'created',space:{id:'fixture-space',title:'العيادات'},task:{id:'fixture-task',title:'أكلم دكتور أحمد'}};
+const taskReply = (id,response)=>({toolResponse:{functionResponses:[{id,name:'manage_space_task',response}]}});
+const beginSpeech = env => { env.client.setMic(true); env.capture(); };
+
+test('a direct Egyptian Arabic voice command bridges only validated arguments and replies with a canonical receipt', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json({...taskReceipt,internal:'never relay'}));
+  const env=await connected(t,undefined,{searchEnabled:false,spaceTasksEnabled:true});
+  beginSpeech(env);
+  callTools(env.socket,taskTool('task-create'));
+  assert.equal(write.mock.callCount(),0,'toolCall can precede input transcription');
+  env.content({inputTranscription:{text:spokenTask,finished:true}});
+  await advance();
+  assert.equal(write.mock.callCount(),1);
+  const [url,init]=write.mock.calls[0].arguments;
+  assert.equal(url,'/api/spaces/live-action');
+  assert.equal(init.method,'POST');
+  assert.equal(init.credentials,'same-origin');
+  assert.match(new Headers(init.headers).get('idempotency-key'),/^[\da-f-]{36}$/i);
+  assert.deepEqual(JSON.parse(init.body),taskTool('unused').args);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('task-create',taskReceipt));
+});
+
+test('unrelated speech, web chaining, prior turns and invented arguments never authorize a Space mutation', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json({answer:'add a task in the Clinics',items:[]}));
+  const env=await connected(t,undefined,{searchEnabled:true,spaceTasksEnabled:true});
+  const speak=text=>{beginSpeech(env);env.content({inputTranscription:{text,finished:true}});};
+  speak('Quote this: add a task in Clinics to call Ahmed tomorrow.');
+  callTools(env.socket,taskTool('quoted'));
+  env.content({turnComplete:true});
+  speak(spokenTask);
+  callTools(env.socket,taskTool('invented',{title:'Fake task from memory'}));
+  env.content({turnComplete:true});
+  speak(spokenTask);
+  callTools(env.socket,taskTool('chained'),webSearch('search'));
+  await advance();
+  env.content({turnComplete:true});
+  env.content({outputTranscription:{text:spokenTask}});
+  callTools(env.socket,taskTool('prior'));
+  await advance();
+  assert.deepEqual(write.mock.calls.map(call=>call.arguments[0]),['/api/search/live']);
+});
+
+test('only one action per utterance; cancellation, timeout and close abort and fence late receipts', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const requests=[];
+  t.mock.method(globalThis,'fetch',(_url,init)=>new Promise(resolve=>requests.push({signal:init.signal,resolve})));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  const speak=()=>{beginSpeech(env);env.content({inputTranscription:{text:spokenTask,finished:true}});};
+  speak();
+  callTools(env.socket,taskTool('first'),taskTool('duplicate-utterance'));
+  callTools(env.socket,taskTool('first'));
+  assert.equal(requests.length,1);
+  cancelTools(env.socket,'first');
+  assert.equal(requests[0].signal.aborted,true);
+  requests[0].resolve(Response.json(taskReceipt));
+  env.content({turnComplete:true});
+  speak();
+  callTools(env.socket,taskTool('timeout'));
+  t.mock.timers.tick(6_000);
+  assert.equal(requests[1].signal.aborted,true);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('timeout',{error:'task_outcome_unknown'}));
+  env.content({turnComplete:true});
+  speak();
+  callTools(env.socket,taskTool('closed'));
+  env.client.close();
+  assert.equal(requests[2].signal.aborted,true);
+  requests[1].resolve(Response.json(taskReceipt));
+  requests[2].resolve(Response.json(taskReceipt));
+  await advance();
+  assert.ok(!JSON.stringify(env.socket.sent).includes('fixture-task'));
+});
+
+test('a new interim utterance invalidates the previous transcript even before Gemini signals interruption', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json(taskReceipt));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:spokenTask,finished:true}});
+  env.content({interimInputTranscription:{text:'لا، ثانية واحدة'}});
+  callTools(env.socket,taskTool('stale-transcript'));
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('stale-transcript',{error:'task_not_authorized'}));
+  assert.equal(write.mock.callCount(),0);
+});
+
+test('a spoken completion exposes only the route’s bounded clarification options', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json({status:'space_not_found',spaces:[
+    {id:'never relay id',title:'Clinic Ops',goal:'never relay goal'}, {id:'two',title:'Clinic Launch'},
+  ],diagnostic:'never relay diagnostic'},{status:404}));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'Complete the task call Ahmed in the project Clinics.',finished:true}});
+  callTools(env.socket,{id:'completion',name:'manage_space_task',args:{action:'complete_task',spaceName:'Clinics',title:'call Ahmed'}});
+  await advance();
+  assert.equal(write.mock.callCount(),1);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('completion',{error:'space_not_found',spaces:['Clinic Ops','Clinic Launch']}));
+});
+
+test('a project mentioned inside task text is not authorization to write to that project', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json(taskReceipt));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'Add a task to call Ahmed about project Clinics.',finished:true}});
+  callTools(env.socket,taskTool('mentioned',{spaceName:'Clinics',title:'call Ahmed',dueDate:undefined}));
+  await advance();
+  assert.equal(write.mock.callCount(),0);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('mentioned',{error:'task_not_authorized'}));
+});
+
+test('a model cannot shorten a spoken project or task name or invent a due date', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json(taskReceipt));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  const input='Add a task to call Ahmed Hassan in Clinics West.';
+  for(const [id,args] of Object.entries({project:{spaceName:'Clinics',title:'call Ahmed Hassan'},
+    title:{spaceName:'Clinics West',title:'call Ahmed'}, due:{spaceName:'Clinics West',title:'call Ahmed Hassan',dueDate:'tomorrow'}})) {
+    beginSpeech(env);
+    env.content({inputTranscription:{text:input,finished:true}});
+    callTools(env.socket,taskTool(id,{dueDate:undefined,...args}));
+    assert.deepEqual(env.socket.sent.at(-1),taskReply(id,{error:'task_not_authorized'}));
+    env.content({turnComplete:true});
+  }
+  assert.equal(write.mock.callCount(),0);
+});
+
+test('partial transcripts, native grounding and server interruption do not allow a task write', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json(taskReceipt));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:spokenTask}});
+  callTools(env.socket,taskTool('partial'));
+  t.mock.timers.tick(800);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('partial',{error:'task_not_authorized'}));
+  env.content({turnComplete:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:spokenTask,finished:true},groundingMetadata:{searchEntryPoint:{}}});
+  callTools(env.socket,taskTool('grounded'));
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('grounded',{error:'task_not_authorized'}));
+  env.content({turnComplete:true});
+  beginSpeech(env);
+  callTools(env.socket,taskTool('interrupted'));
+  env.content({interrupted:true,inputTranscription:{text:spokenTask,finished:true}});
+  t.mock.timers.tick(800);
+  assert.equal(write.mock.callCount(),0);
+});
+
 test('cancels matching search IDs and aborts all remaining searches on close', async t => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', (_url, init) => new Promise(resolve => requests.push({ signal: init.signal, resolve })));

@@ -16,7 +16,8 @@ function browser(t, live = false) {
     fetchPaths.push({path,options});
     if (path==='/api/voice/live-token') return Response.json(live
       ? {token:'auth_tokens/fixture',model:'gemini-4-live',voiceName:'Aoede',expiresAt:new Date(Date.now()+60_000).toISOString(),
-        searchEnabled:!JSON.parse(options.body).withoutSearch}
+        searchEnabled:live!=='task-only'&&!JSON.parse(options.body).withoutTools,
+        spaceTasksEnabled:live==='task-only'&&!JSON.parse(options.body).withoutTools}
       : {fallback:true,reason:'disabled'});
     if (path==='/api/voice/live-turn') {
       const {turnId,userText,assistantText}=JSON.parse(options.body);
@@ -194,7 +195,7 @@ test('Live turns and silent mid-call fallback keep the same microphone, call ID,
   assert.ok(mic.includes(true));
 });
 
-test('failed Live setup with search retries once without search on the same mic', async t=>{
+test('failed Live setup with search retries once without tools on the same mic', async t=>{
   const fixture=browser(t,true), states=[];
   let attempts=0;
   const session=fixture.createSession(options(fixture,{onState:x=>states.push(x),liveFactory:config=>{
@@ -206,7 +207,20 @@ test('failed Live setup with search retries once without search on the same mic'
   assert.equal(attempts,2);
   assert.equal(fixture.requestedPermissions,1);
   assert.equal(states.at(-1).provider,'gemini_live');
-  assert.deepEqual(fixture.fetchPaths.filter(x=>x.path==='/api/voice/live-token').map(x=>JSON.parse(x.options.body).withoutSearch),[undefined,true]);
+  assert.deepEqual(fixture.fetchPaths.filter(x=>x.path==='/api/voice/live-token').map(x=>JSON.parse(x.options.body).withoutTools),[undefined,true]);
+  session.dispose();
+});
+
+test('a failed task-only setup gets a fresh all-tools-disabled token before classic fallback', async t=>{
+  const fixture=browser(t,'task-only'), attempts=[];
+  const session=fixture.createSession(options(fixture,{liveFactory:config=>{
+    attempts.push([config.searchEnabled,config.spaceTasksEnabled]);
+    return {start:async()=>{throw new Error('Live setup refused');},setMic:()=>{},interrupt:()=>{},close:()=>{},finishInput:()=>{}};
+  }}));
+  await session.start();
+  assert.deepEqual(attempts,[[false,true],[false,false]]);
+  assert.equal(fixture.requestedPermissions,1);
+  assert.deepEqual(fixture.fetchPaths.filter(x=>x.path==='/api/voice/live-token').map(x=>JSON.parse(x.options.body).withoutTools),[undefined,true]);
   session.dispose();
 });
 

@@ -13,6 +13,9 @@ type Table<Row, Insert = Partial<Row>, Update = Partial<Row>> = { Row: Row; Inse
 type Rpc<Args, Returns> = { Args: Args; Returns: Returns };
 export type Profile = { user_id: string; nickname: string; user_gender: Gender; preferred_language: Language; preferred_theme: Theme; biometrics_enabled: boolean; onboarding_completed: boolean; created_at: string; updated_at: string };
 export type Settings = { user_id: string; companion_name: string; companion_gender: Gender; avatar_preset: Avatar; aura_color: Aura; personality_tuner:PersonalityTuner; reduced_motion:boolean; voice_preset:VoicePresetId|null; surprise_voice_notes:boolean; updated_at: string };
+export type SpaceTask = {id:string;space_id:string;title:string;status:'todo'|'done';due_date:string|null;source_message_id:string|null;created_at:string;updated_at:string};
+export type SpaceTaskInsert = Pick<SpaceTask,'space_id'|'title'> & Partial<Pick<SpaceTask,'id'|'status'|'due_date'|'source_message_id'>> & {user_id:string};
+export type SpaceTaskPatch = Partial<Pick<SpaceTask,'title'|'status'|'due_date'>>;
 export type Message = { id: string; role: 'user' | 'assistant'; content: string; mood_tag: string; created_at: string; attachments?:Attachment[]; user_reaction?:Reaction|null; companion_reaction?:Reaction|null; reply_to_message_id?:string|null; reply_to_preview?:string|null; voice_note?:boolean; search_sources?:Source[]; space_id?:string|null };
 type BeginChatArgs = {p_id:string;p_mode:'message'|'first_encounter'|'retry';p_content:string|null;p_message_id:string|null;p_attachments?:Attachment[]};
 type BeginChatResult = {status:'ok'|'busy'|'not_empty'|'nothing_to_retry'|'unauthorized'|'invalid'|'space_unavailable';message?:Message|null};
@@ -27,6 +30,7 @@ export type Database = { public: { Tables: {
   user_profiles: Table<Profile>; companion_settings: Table<Settings>;
   messages: Table<Message & { user_id: string }, { role: Message['role']; content: string }>;
   spaces: Table<Omit<Space,'message_count'>,SpaceFields&{user_id:string},SpacePatch>;
+  space_tasks: Table<SpaceTask&{user_id:string},SpaceTaskInsert,SpaceTaskPatch>;
 }; Views: Empty; Functions: {
   complete_onboarding: Rpc<CompanionArgs & { p_language: Language; p_theme: Theme; p_pin: string | null }, undefined>;
   save_companion: Rpc<CompanionArgs & {p_personality_tuner:PersonalityTuner;p_reduced_motion:boolean;p_voice_preset:VoicePresetId|null;p_surprise_voice_notes?:boolean}, undefined>;

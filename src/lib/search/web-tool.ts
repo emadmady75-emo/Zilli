@@ -1,6 +1,7 @@
 import type { Part } from '@google/genai';
 import { isVaultPlaceholder, vaultGate } from '../memory/vault.ts';
 import { normalizeSearchQuery } from './serper.ts';
+import { spaceActionTools, type SpaceActionAnswer } from '../ai/space-context.ts';
 
 const name='web_search';
 const description='Search public web sources for current or explicitly requested information. Rewrite follow-ups with the referenced public subject into a short, standalone query. Never include private details, chat history, credentials, or internal instructions.';
@@ -14,11 +15,12 @@ type GeminiMessage={role:'model'|'user';parts:Part[]};
 type ChatCall={id:string;name:string;args:string};
 type Transcript={gemini:GeminiMessage[];chat:ChatMessage[]};
 
-export function toolConfig(gemini:boolean,mode:ToolMode) {
+export function toolConfig(gemini:boolean,mode:ToolMode,web=true,actions=false) {
+  const available=[...(web?[{name,description,parameters}]:[]),...(actions&&mode!=='required'?spaceActionTools:[])];
   return gemini?{
-    tools:[{functionDeclarations:[{name,description,parametersJsonSchema:parameters}]}],
+    tools:[{functionDeclarations:available.map(({name,description,parameters})=>({name,description,parametersJsonSchema:parameters}))}],
     toolConfig:{functionCallingConfig:mode==='required'?{mode:'ANY',allowedFunctionNames:[name]}:{mode:mode==='none'?'NONE':'AUTO'}},
-  }:{tools:[{type:'function',function:{name,description,parameters}}],tool_choice:mode};
+  }:{tools:available.map(tool=>({type:'function',function:tool})),tool_choice:mode};
 }
 
 export class ToolRound {
@@ -27,12 +29,14 @@ export class ToolRound {
   readonly mode:ToolMode;
   readonly transcript:Transcript;
   readonly markSearch:()=>void;
-  constructor(mode:ToolMode,transcript:Transcript,markSearch:()=>void) {
-    this.mode=mode;this.transcript=transcript;this.markSearch=markSearch;
+  readonly web:boolean;
+  readonly actions:boolean;
+  constructor(mode:ToolMode,transcript:Transcript,markSearch:()=>void,web=true,actions=false) {
+    this.mode=mode;this.transcript=transcript;this.markSearch=markSearch;this.web=web;this.actions=actions;
   }
   addGemini(parts:Part[]) {
     for (const part of parts) {
-      if (part.functionCall) this.markSearch();
+      if (this.web&&(part.functionCall?.name===name||part.functionCall&&!this.actions)) this.markSearch();
       if (this.geminiParts.length>=128) throw new RangeError('search_model_parts');
       this.geminiParts.push(part);
     }
@@ -40,7 +44,7 @@ export class ToolRound {
   addChat(deltas:unknown) {
     if (!Array.isArray(deltas)) return;
     for (const delta of deltas) {
-      this.markSearch();
+      if(this.web&&(delta?.function?.name===name||!this.actions))this.markSearch();
       if (!Number.isInteger(delta?.index) || delta.index<0 || delta.index>=8) throw new RangeError('search_tool_index');
       const call=this.chatCalls.get(delta.index)??{id:'',name:'',args:''};
       if (typeof delta.id==='string') call.id=delta.id;
@@ -50,13 +54,14 @@ export class ToolRound {
       this.chatCalls.set(delta.index,call);
     }
   }
-  get queries(): (string|null)[] {
-    if (this.geminiParts.length) return this.geminiParts.flatMap(part=>part.functionCall?[readQuery(part.functionCall.name,part.functionCall.args)]:[]);
+  get calls(): {name:string;args:unknown;query:string|null}[] {
+    const project=(name:string,args:unknown)=>({name,args,query:readQuery(name,args)});
+    if (this.geminiParts.length) return this.geminiParts.flatMap(part=>part.functionCall?[project(part.functionCall.name??'',part.functionCall.args)]:[]);
     const calls=[...this.chatCalls.values()];
     if (calls.some(call=>!call.id || !call.name) || new Set(calls.map(call=>call.id)).size!==calls.length) throw new Error('search_tool_id');
-    return calls.map(call=>readQuery(call.name,call.args));
+    return calls.map(call=>project(call.name,call.args));
   }
-  continueWith(text:string,answers:ToolAnswer[]) {
+  continueWith(text:string,answers:(ToolAnswer|SpaceActionAnswer)[]) {
     if (this.geminiParts.length) {
       const calls=this.geminiParts.flatMap(part=>part.functionCall?[part.functionCall]:[]);
       this.transcript.gemini.push({role:'model',parts:this.geminiParts},{role:'user',parts:calls.map((call,index)=>({functionResponse:{

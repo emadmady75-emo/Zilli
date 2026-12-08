@@ -24,6 +24,8 @@ const serviceFns={
 const selection = /^[a-z_]+(?:,[a-z_]+)*$/;
 const uuidFilter=/^eq\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const spaceFields=new Set(['user_id','title','goal','icon','color']);
+const taskInsertFields=new Set(['id','user_id','space_id','title','status','due_date','source_message_id']);
+const taskPatchFields=new Set(['title','status','due_date']);
 export async function fixture({ dataDir, jsonPath } = {}) {
   const sid = randomUUID();
   const apiKey = randomBytes(32).toString('base64url');
@@ -156,40 +158,79 @@ export async function fixture({ dataDir, jsonPath } = {}) {
       const table=path.split('/').at(-1), select=u.searchParams.get('select');
       const single=(req.headers.accept ?? '').includes('application/vnd.pgrst.object');
       if (path==='/rest/v1/spaces' && ['GET','POST','PATCH'].includes(method) && (select==='*'||selection.test(select))) {
-        const id=u.searchParams.get('id'), owner=u.searchParams.get('user_id'), active=u.searchParams.get('is_archived');
-        if ((id!==null&&!uuidFilter.test(id))||(owner!==null&&!uuidFilter.test(owner))||(active!==null&&active!=='eq.false')) return result({message:'Unsupported Space filter'},400);
+        const id=u.searchParams.get('id'), owner=u.searchParams.get('user_id'), active=u.searchParams.get('is_archived'), title=u.searchParams.get('title');
+        if ((id!==null&&!uuidFilter.test(id))||(owner!==null&&!uuidFilter.test(owner))||(active!==null&&active!=='eq.false')||(title!==null&&!title.startsWith('eq.'))) return result({message:'Unsupported Space filter'},400);
         const keys=Object.keys(body), params=method==='GET'?[]:Object.values(body);
         const idWhere=id?` and id=$${params.push(id.slice(3))}::uuid`:'';
         const ownerWhere=owner?` and user_id=$${params.push(owner.slice(3))}::uuid`:'';
         const activeWhere=active?' and not is_archived':'';
+        const titleWhere=title!==null?` and title=$${params.push(title.slice(3))}`:'';
         let rows;
         if(method==='POST') {
-          if(!keys.length||keys.some(key=>!spaceFields.has(key))||id||owner||active) return result({message:'Unsupported Space insert'},400);
+          if(!keys.length||keys.some(key=>!spaceFields.has(key))||id||owner||active||title!==null) return result({message:'Unsupported Space insert'},400);
           rows=await values(`insert into public.spaces (${keys.join(',')}) values (${keys.map((_,i)=>`$${i+1}`).join(',')}) returning ${select}`,params);
           await persist();
         } else if(method==='PATCH') {
           if(!id||!keys.length||keys.some(key=>!spaceFields.has(key)||key==='user_id')) return result({message:'Unsupported Space update'},400);
-          rows=await values(`update public.spaces set ${keys.map((key,i)=>`${key}=$${i+1}`).join(',')} where user_id=auth.uid()${idWhere}${ownerWhere}${activeWhere} returning ${select}`,params);
+          rows=await values(`update public.spaces set ${keys.map((key,i)=>`${key}=$${i+1}`).join(',')} where user_id=auth.uid()${idWhere}${ownerWhere}${activeWhere}${titleWhere} returning ${select}`,params);
           await persist();
         } else {
-          rows=await values(`select ${select} from public.spaces where user_id=auth.uid()${idWhere}${ownerWhere}${activeWhere}`,params);
+          rows=await values(`select ${select} from public.spaces where user_id=auth.uid()${idWhere}${ownerWhere}${activeWhere}${titleWhere}`,params);
         }
         if(single&&rows.length!==1)return result({message:'No row',details:'The result contains 0 rows',code:'PGRST116'},406);
+        return result(single?rows[0]:rows,method==='POST'?201:200);
+      }
+      if(path==='/rest/v1/space_tasks'&&['GET','POST','PATCH','DELETE'].includes(method)&&(select==='*'||selection.test(select))) {
+        const keys=Object.keys(body), params=Object.values(body), predicates=[];
+        const onConflict=u.searchParams.get('on_conflict');
+        const ignoreDuplicate=method==='POST'&&onConflict==='id'&&(req.headers.prefer??'').includes('resolution=ignore-duplicates');
+        if(onConflict!==null&&!ignoreDuplicate)return result({message:'Unsupported Task conflict handling'},400);
+        for(const [key,filter] of u.searchParams){
+          if(['select','order','offset','limit','on_conflict'].includes(key))continue;
+          if(['id','user_id','space_id'].includes(key)&&uuidFilter.test(filter)){
+            predicates.push(`${key}=$${params.push(filter.slice(3))}::uuid`);
+          }else if((key==='status'&&['eq.todo','eq.done'].includes(filter))||(key==='title'&&filter.startsWith('eq.'))){
+            predicates.push(`${key}=$${params.push(filter.slice(3))}`);
+          }else return result({message:'Unsupported Task filter'},400);
+        }
+        const where=predicates.length?` where ${predicates.join(' and ')}`:'';
+        let rows;
+        if(method==='POST'){
+          if(!keys.length||keys.some(key=>!taskInsertFields.has(key))||where)return result({message:'Unsupported Task insert'},400);
+          rows=await values(`insert into public.space_tasks (${keys.join(',')}) values (${keys.map((_,i)=>`$${i+1}`).join(',')})${ignoreDuplicate?' on conflict(id) do nothing':''} returning ${select}`,params);
+        }else if(method==='PATCH'){
+          if(!keys.length||keys.some(key=>!taskPatchFields.has(key))||!where)return result({message:'Unsupported Task update'},400);
+          rows=await values(`update public.space_tasks set ${keys.map((key,i)=>`${key}=$${i+1}`).join(',')} ${where} returning ${select}`,params);
+        }else if(method==='DELETE'){
+          if(!where)return result({message:'Unsupported Task delete'},400);
+          rows=await values(`delete from public.space_tasks ${where} returning ${select}`,params);
+        }else{
+          const order=u.searchParams.get('order'), offset=u.searchParams.get('offset')??'0', limit=u.searchParams.get('limit')??'1000';
+          const sort=(order??'').split(',');
+          if((order!==null&&sort.some(field=>!/^(status|created_at|id)\.(asc|desc)$/.test(field)))||!/^\d{1,8}$/.test(offset)||!/^\d{1,4}$/.test(limit))return result({message:'Unsupported Task pagination'},400);
+          const orderBy=order?` order by ${sort.map(field=>field.replace('.',' ')).join(',')}`:'';
+          rows=await values(`select ${select} from public.space_tasks ${where}${orderBy} offset $${params.push(Number(offset))} limit $${params.push(Math.min(Number(limit),1000))}`,params);
+        }
+        if(method!=='GET')await persist();
+        if(single&&rows.length!==1)return result({message:'No row',details:`The result contains ${rows.length} rows`,code:'PGRST116'},406);
         return result(single?rows[0]:rows,method==='POST'?201:200);
       }
       if (method==='GET' && ['user_profiles','companion_settings','messages'].includes(table) && selection.test(select)) {
         const requestedLimit=u.searchParams.get('limit');
         const limit=requestedLimit && /^\d{1,3}$/.test(requestedLimit)?Math.min(Number(requestedLimit),100):100;
+        const ownerFilter=u.searchParams.get('user_id');
         const idFilter=table==='messages'?u.searchParams.get('id'):null;
         const roleFilter=table==='messages'?u.searchParams.get('role'):null;
         const scopeFilter=table==='messages'?u.searchParams.get('space_id'):null;
         if (idFilter!==null && !uuidFilter.test(idFilter)) return result({message:'Unsupported message id filter'},400);
+        if (ownerFilter!==null && !uuidFilter.test(ownerFilter)) return result({message:'Unsupported owner filter'},400);
         if (roleFilter!==null && !['eq.user','eq.assistant'].includes(roleFilter)) return result({message:'Unsupported message role filter'},400);
         if (scopeFilter!==null && scopeFilter!=='is.null' && !uuidFilter.test(scopeFilter)) return result({message:'Unsupported message Space filter'},400);
         const params=idFilter?[idFilter.slice(3)]:[];
         const roleWhere=roleFilter?` and role=$${params.push(roleFilter.slice(3))}`:'';
         const scopeWhere=scopeFilter==='is.null'?' and space_id is null':scopeFilter?` and space_id=$${params.push(scopeFilter.slice(3))}::uuid`:'';
-        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${idFilter?' and id=$1::uuid':''}${roleWhere}${scopeWhere}${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`,params);
+        const ownerWhere=ownerFilter?` and user_id=$${params.push(ownerFilter.slice(3))}::uuid`:'';
+        const rows=await values(`select ${select} from public.${table} where user_id=auth.uid()${idFilter?' and id=$1::uuid':''}${roleWhere}${scopeWhere}${ownerWhere}${table==='messages'?` order by created_at desc,id desc limit ${limit}`:''}`,params);
         if (single && rows.length!==1) return result({message:'No row',details:'The result contains 0 rows',code:'PGRST116'},406);
         return result(single ? rows[0] : rows);
       }

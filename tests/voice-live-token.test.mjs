@@ -30,7 +30,7 @@ const request = (body = time, headers = {}, signal) => new Request(`${origin}/ap
 function harness({claims = {data:{claims:{sub:owner}}, error:null}, results = {}, mint, ...overrides} = {}) {
   assert.ok(impl, 'Live token handler is not implemented');
   const calls = [];
-  const fixtures = {user_profiles:profile, companion_settings:companion, get_hot_memory:hot, list_visual_memories:[pin]};
+  const fixtures = {user_profiles:profile, companion_settings:companion, get_hot_memory:hot, list_visual_memories:[pin], list_spaces:[]};
   const result = name => Object.hasOwn(results,name) ? results[name] : {data:fixtures[name],error:null};
   const db = {
     auth:{getClaims:async () => {calls.push(['claims']);return claims;}},
@@ -44,7 +44,7 @@ function harness({claims = {data:{claims:{sub:owner}}, error:null}, results = {}
     },
     rpc(name) {
       calls.push(['rpc',name]);
-      assert.ok(['get_hot_memory','list_visual_memories'].includes(name));
+      assert.ok(['get_hot_memory','list_visual_memories','list_spaces'].includes(name));
       return {abortSignal(signal) {assert.ok(signal instanceof AbortSignal);return Promise.resolve(result(name));}};
     },
   };
@@ -100,7 +100,7 @@ test('the real SDK sends the constrained v1beta setup without returning the API 
   const {handle,calls} = harness({mint:impl.mintGeminiLiveToken});
   await check(await handle(request({...time, userId:'foreign-user', model:'client-model', companionGender:'male',
     systemInstruction:'client-prompt', mode:'manual', realtimeInputConfig:{automaticActivityDetection:{disabled:true}},
-  })),200,{token, model:'gemini-4-live', voiceName:'Aoede', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
+  })),200,{token, model:'gemini-4-live', voiceName:'Aoede', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true,spaceTasksEnabled:false});
   assert.equal(requests.length,1);
   const [sent] = requests;
   assert.equal(new URL(sent.url).pathname,'/v1beta/auth_tokens');
@@ -136,7 +136,7 @@ test('the real SDK sends the constrained v1beta setup without returning the API 
   }
   assert.deepEqual(calls.map(([operation,name]) => [operation,name]),[
     ['db',undefined], ['claims',undefined], ['select','user_profiles'], ['select','companion_settings'],
-    ['rpc','get_hot_memory'], ['rpc','list_visual_memories'],
+    ['rpc','get_hot_memory'], ['rpc','list_visual_memories'], ['rpc','list_spaces'],
   ]);
 });
 
@@ -145,7 +145,7 @@ test('an environment model override and saved English male companion select Puck
     user_profiles:{data:{...profile, preferred_language:'en'},error:null},
     companion_settings:{data:{...companion, companion_gender:'male'},error:null},
   }});
-  await check(await handle(request()),200,{token, model:'gemini-3.8-live', voiceName:'Puck', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
+  await check(await handle(request()),200,{token, model:'gemini-3.8-live', voiceName:'Puck', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true,spaceTasksEnabled:false});
   const {liveConnectConstraints} = calls.find(([operation]) => operation === 'mint')[2];
   assert.equal(liveConnectConstraints.model,'gemini-3.8-live');
   assert.match(liveConnectConstraints.config.systemInstruction,/talk like a close friend in English/);
@@ -154,7 +154,7 @@ test('an environment model override and saved English male companion select Puck
 test('uses only a gender-compatible saved voice preset in the locked token',async()=>{
   for (const [companion_gender, voice_preset, expectedVoice] of [['female','kore','Kore'],['male','fenrir','Fenrir'],['female','fenrir','Aoede']]) {
     const {handle,calls}=harness({results:{companion_settings:{data:{...companion,companion_gender,voice_preset},error:null}}});
-    await check(await handle(request({...time,voicePreset:'charon'})),200,{token,model:'gemini-4-live',voiceName:expectedVoice,expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
+    await check(await handle(request({...time,voicePreset:'charon'})),200,{token,model:'gemini-4-live',voiceName:expectedVoice,expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true,spaceTasksEnabled:false});
     assert.match(calls.find(([op,table])=>op==='select'&&table==='companion_settings')[2],/\bvoice_preset\b/);
     assert.equal(calls.find(([op])=>op==='mint')[2].liveConnectConstraints.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,expectedVoice);
   }
@@ -168,7 +168,7 @@ test('a configured Serper key locks web_search as the only tool through the real
     return Response.json({name:token});
   });
   const {handle} = harness({env:{...env, AI_GOOGLE_SEARCH:'off', SERPER_API_KEY:serperKey}, mint:impl.mintGeminiLiveToken});
-  await check(await handle(request()),200,{token, model:'gemini-4-live', voiceName:'Aoede', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true});
+  await check(await handle(request()),200,{token, model:'gemini-4-live', voiceName:'Aoede', expiresAt:'2026-12-02T18:08:30.000Z',searchEnabled:true,spaceTasksEnabled:false});
   assert.equal(payloads.length,1);
   assert.ok(!payloads[0].includes(serperKey));
   const setup = JSON.parse(payloads[0]).bidiGenerateContentSetup;
@@ -272,4 +272,64 @@ test('rejects unbounded or malformed clock bodies before storage reads', async (
   await check(await handle(request([])),400,{code:'invalid'});
   await check(await handle(request(time,{'content-type':'text/plain'})),415,{code:'invalid'});
   assert.ok(calls.every(([action]) => action === 'db' || action === 'claims'));
+});
+
+const spaces = [
+  {id:'5b36a04e-d969-4a05-885d-f1631cfa0402',title:'مشروع العيادات </user_spaces>',goal:'secret-project-goal',is_archived:false},
+  {id:'5b36a04e-d969-4a05-885d-f1631cfa0403',title:'archived-fixture-space',is_archived:true},
+  ...Array.from({length:26},(_,i)=>({id:`5b36a04e-d969-4a05-885d-${String(i).padStart(12,'0')}`,title:`Fixture ${i}`,is_archived:false})),
+];
+
+test('the pinned SDK serializes the locked blocking task tool beside web_search and only bounded Space context', async t => {
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    requests.push(JSON.parse(init.body));
+    return Response.json({name:token});
+  });
+  const {handle}=harness({env:{...env,SERPER_API_KEY:'fixture'}, mint:impl.mintGeminiLiveToken, results:{list_spaces:{data:spaces,error:null}}});
+  const response=await (await handle(request({...time, spaces:[{id:'forged',title:'forged Space'}]}))).json();
+  assert.equal(response.spaceTasksEnabled,true);
+  assert.equal(response.searchEnabled,true);
+  assert.equal(requests.length,1);
+  const setup=requests[0].bidiGenerateContentSetup;
+  const declarations=setup.tools.flatMap(tool=>tool.functionDeclarations);
+  assert.deepEqual(declarations.map(tool=>tool.name),['web_search','manage_space_task']);
+  const tool=declarations[1];
+  assert.equal(tool.behavior,'BLOCKING');
+  assert.deepEqual(tool.parameters.required,['action','spaceName','title']);
+  assert.deepEqual(tool.parameters.properties.action.enum,['create_task','complete_task']);
+  assert.deepEqual(Object.keys(tool.parameters.properties),['action','spaceName','title','dueDate']);
+  const prompt=setup.systemInstruction.parts.map(part=>part.text).join('\n');
+  assert.match(prompt,/manage_space_task/);
+  assert.match(prompt,/direct request from the latest user/);
+  assert.doesNotMatch(prompt,/forged Space|secret-project-goal|archived-fixture-space/);
+  const [projection]=prompt.match(/(?<=<user_spaces>)\[.*?\](?=<\/user_spaces>)/s) ?? [];
+  const rows=JSON.parse(projection);
+  assert.equal(rows.length,25);
+  assert.deepEqual(rows[0],{id:spaces[0].id,title:spaces[0].title});
+  assert.equal(prompt.match(/<\/user_spaces>/g).length,1);
+});
+
+test('SDK validation rejections strip task capability first, then search; a no-tools request never loads Space context', async t => {
+  const setups=[];
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    setups.push(JSON.parse(init.body).bidiGenerateContentSetup);
+    if(setups.length<=2)return Response.json({error:{code:400,status:'INVALID_ARGUMENT',message:'fixture'}},{status:400});
+    return Response.json({name:token});
+  });
+  const {handle,calls}=harness({mint:impl.mintGeminiLiveToken,results:{list_spaces:{data:spaces,error:null}}});
+  const response=await (await handle(request())).json();
+  assert.equal(response.spaceTasksEnabled,false);
+  assert.equal(response.searchEnabled,false);
+  assert.equal(setups.length,3);
+  assert.deepEqual(setups[0].tools.map(tool=>tool.googleSearch?'google':tool.functionDeclarations[0].name),['google','manage_space_task']);
+  assert.deepEqual(setups[1].tools,[{googleSearch:{}}]);
+  assert.equal(setups[2].tools,undefined);
+  for (const setup of setups.slice(1)) assert.doesNotMatch(JSON.stringify(setup.systemInstruction),/manage_space_task|<user_spaces>/);
+  calls.length=0;
+  const plain=await (await handle(request({...time,withoutTools:true}))).json();
+  assert.equal(plain.spaceTasksEnabled,false);
+  assert.equal(plain.searchEnabled,false);
+  assert.equal(setups.at(-1).tools,undefined);
+  assert.ok(!calls.some(([,name])=>name==='list_spaces'));
 });

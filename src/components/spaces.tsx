@@ -1,8 +1,9 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Archive, ArrowLeft, BriefcaseBusiness, Code, Ellipsis, Folder, Heart, House, Layers, Lightbulb, Pencil, Plus, Rocket, Trash2, Wallet, X } from 'lucide-react';
+import { Archive, ArrowLeft, BriefcaseBusiness, ClipboardList, Code, Ellipsis, Folder, Heart, House, Layers, Lightbulb, MessagesSquare, Pencil, Plus, Rocket, Trash2, Wallet, X } from 'lucide-react';
 import type { Language } from '@/lib/preferences';
 import { spaceColors, spaceIcons, type Space, type SpaceColor, type SpaceFields, type SpaceIcon } from '@/lib/spaces/contracts';
 import type { SpacesState } from './spaces-state';
+import { boardCopy } from './space-board';
 import './spaces.css';
 
 export const spacesCopy={
@@ -42,10 +43,17 @@ function SpaceMark({space}:{space:Space}) {
   return <span className="space-mark" data-space-color={space.color} aria-hidden="true"><Icon size={16}/><span className="space-dot"/></span>;
 }
 
-export function SpaceContext({space,language,onMain}:{space:Space;language:Language;onMain:()=>void}) {
+export function SpaceContext({space,language,onMain,boardOpen,boardDisabled,todoCount,onBoard}:{space:Space;language:Language;onMain:()=>void;boardOpen:boolean;boardDisabled:boolean;todoCount?:number;onBoard:(open:boolean)=>void}) {
+  const text=boardCopy[language], badgeId=useId();
   return <header className="conversation-header space-context" data-space-color={space.color}>
-    <SpaceMark space={space}/><div className="space-copy"><h2 id="room-title" tabIndex={-1}><bdi>{space.title}</bdi></h2>{space.goal&&<p title={space.goal}><bdi>{space.goal}</bdi></p>}</div>
-    <button className="text-button space-back" type="button" onClick={onMain}><ArrowLeft className="forward" size={15} aria-hidden="true"/>{spacesCopy[language].back}</button>
+    <div className="space-context-line"><SpaceMark space={space}/><div className="space-copy"><h2 id="room-title" tabIndex={-1}><bdi>{space.title}</bdi></h2>{space.goal&&<p title={space.goal}><bdi>{space.goal}</bdi></p>}</div>
+      <button className="text-button space-back" type="button" onClick={onMain}><ArrowLeft className="forward" size={15} aria-hidden="true"/>{spacesCopy[language].back}</button></div>
+    <div className="space-board-switch">
+      <button type="button" aria-pressed={!boardOpen} aria-controls="space-chat-history" onClick={()=>onBoard(false)}><MessagesSquare size={15} aria-hidden="true"/>{text.chat}</button>
+      <button type="button" aria-label={text.board} aria-describedby={todoCount===undefined?undefined:badgeId} aria-pressed={boardOpen} aria-controls="space-project-board" disabled={boardDisabled} onClick={()=>onBoard(true)}><ClipboardList size={16} aria-hidden="true"/>{text.board}
+        {todoCount!==undefined&&<><span className="space-board-badge" data-open-tasks aria-hidden="true">{todoCount}</span><span className="sr-only" id={badgeId}>{text.open}: {todoCount}</span></>}
+      </button>
+    </div>
   </header>;
 }
 

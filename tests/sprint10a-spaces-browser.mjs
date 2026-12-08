@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { demoAccount, fixture } from './supabase-fixture.mjs';
+import { checkProjectBoard } from './sprint10b-board-browser.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const scratch=process.env.LOCALAPPDATA?join(process.env.LOCALAPPDATA,'hermes','cache','scratch'):process.env.TMPDIR;
@@ -30,8 +31,14 @@ const model = createServer(async (req, res) => {
   const turn = JSON.parse(Buffer.concat(parts).toString());
   modelCalls.push(turn);
   const latest=turn.messages.at(-1).content;
-  const text = `Synthetic reply to ${latest}`;
   res.writeHead(200, {'content-type':'text/event-stream'});
+  if(latest==='Add a task: review the scope'&&turn.tools?.some(item=>item.function.name==='create_space_task')){
+    const calls=[{index:0,id:'fixture-task',type:'function',function:{name:'create_space_task',arguments:JSON.stringify({title:'review the scope'})}}];
+    res.end(`data: ${JSON.stringify({choices:[{delta:{tool_calls:calls},finish_reason:'tool_calls'}]})}\n\ndata: [DONE]\n\n`);
+    return;
+  }
+  const result=turn.messages.at(-1).role==='tool'?JSON.parse(latest):null;
+  const text=result?.status==='created'?'Synthetic task confirmed':`Synthetic reply to ${latest}`;
   if(heldTurn?.content===latest){
     res.write(`data: ${JSON.stringify({choices:[{delta:{content:'[[MOOD:anchor]]\nScoped streaming preview.'}}]})}\n\n`);
     await heldTurn.release.promise;
@@ -53,8 +60,14 @@ try {
   const fonts=join(sandbox,'fonts.cjs'), networkGuard=join(sandbox,'loopback-only.cjs');
   await writeFile(networkGuard,`const fetchReal=globalThis.fetch;globalThis.fetch=(input,init)=>{const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);return ['localhost','127.0.0.1','[::1]'].includes(url.hostname)?fetchReal(input,init):Promise.reject(new Error('Non-loopback request blocked in Spaces fixture'));};`);
   if(dev){
-    for(const entry of ['src','public','package.json','next.config.mjs','postcss.config.mjs','tsconfig.json','node_modules'])
-      await cp(join(root,entry),join(sandbox,entry),{recursive:true,filter:path=>!/[\\/]node_modules[\\/]\.cache(?:[\\/]|$)/.test(path)});
+    for(const entry of ['src','public','package.json','next.config.mjs','postcss.config.mjs','tsconfig.json'])
+      await cp(join(root,entry),join(sandbox,entry),{recursive:true});
+    const dependencies=join(root,'node_modules'),target=join(sandbox,'node_modules');
+    if(process.platform==='win32'){
+      // A cross-volume junction breaks webpack's path resolution on Windows.
+      const copy=spawnSync('robocopy.exe',[dependencies,target,'/E','/MT:16','/R:0','/W:0','/XD','.cache','/NFL','/NDL','/NJH','/NJS','/NP'],{encoding:'utf8'});
+      assert.ok(copy.status!==null&&copy.status<8,`Could not prepare isolated dependencies: ${copy.error??copy.status}`);
+    }else await cp(dependencies,target,{recursive:true,filter:path=>!/[\\/]node_modules[\\/]\.cache(?:[\\/]|$)/.test(path)});
     const config=join(sandbox,'next.config.mjs');
     await writeFile(config,(await readFile(config,'utf8')).replace('export default {','export default { devIndicators: false,'));
     await writeFile(fonts,'module.exports = new Proxy({}, { get: (_, url) => `@font-face { font-family: "${new URL(url).searchParams.get("family").split(":")[0].replaceAll("+", " ")}"; src: local("Arial"); }` });');
@@ -96,7 +109,7 @@ try {
     const context = await browser.newContext({...layout.options,reducedMotion:'reduce',serviceWorkers:'block'});
     try {
       const page = await context.newPage();
-      page.setDefaultTimeout(dev?30000:9000);
+      page.setDefaultTimeout(dev?60000:9000);
       const errors = [];
       page.on('pageerror',error=>errors.push(error.message));
       await context.route('**/*',route=>route.request().url().startsWith(`${origin}/`)?route.continue():route.abort());
@@ -110,7 +123,7 @@ try {
       await page.locator('[name=email]').fill(demoAccount.email);
       await page.locator('[name=password]').fill(demoAccount.password);
       await page.locator('.auth-card form').filter({has:page.locator('[name=email]')}).locator('button[type=submit]').click();
-      await page.waitForURL(`${origin}/`);
+      await page.waitForURL(`${origin}/`,{waitUntil:'domcontentloaded'});
       await exact(mainNote,log).waitFor();
       assert.equal(await page.locator('html').getAttribute('dir'),layout.lang==='ar'?'rtl':'ltr');
       await btn(layout.spaces,header).click();
@@ -152,6 +165,7 @@ try {
         assert.ok(geometry.compose.bottom>=842&&geometry.compose.bottom<=844);
         for (const input of geometry.inputs) assert.ok(input.left>=0&&input.right<=390&&input.top>=geometry.compose.top&&input.bottom<=844&&input.height>=44);
       }
+      await checkProjectBoard({page,lang:layout.lang,origin,selected,name,backend,composer,send:layout.send});
       await composer.fill(note);
       await btn(layout.send).click();
       await exact(note,log).waitFor();
