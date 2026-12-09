@@ -12,8 +12,9 @@ type Write=(owner:string,revision:string,messageId:string,attachmentId:string,su
 export type VisualPinConnection={
   owner:()=>Promise<string|null>;
   prepare:(messageId:string,attachmentId:string)=>PromiseLike<Result>;
-  list:()=>PromiseLike<Result>;
+  list?:()=>PromiseLike<Result>;
   browse?:()=>PromiseLike<Result>;
+  activeSpace?:(owner:string)=>Promise<boolean>;
   remove:(id:string)=>PromiseLike<Result>;
   writer:()=>Write|null;
   readAttachment:(owner:string,attachment:Attachment)=>Promise<Uint8Array>;
@@ -57,13 +58,17 @@ function canonicalAttachment(input:unknown,owner:string,requestedId:string):Atta
   return target&&target.id===id&&target.mimeType===mimeType?{id,name,mimeType,size,storagePath,url}:null;
 }
 
-export function visualPinHandlers(connect:()=>Promise<VisualPinConnection|null>,expectedOrigin:(request:Request)=>string) {
+export function visualPinHandlers<Scope extends []|[spaceId:string]=[]>(
+  connect:(request:Request,...scope:Scope)=>Promise<VisualPinConnection|null>,expectedOrigin:(request:Request)=>string,
+  scoped=false,
+) {
   function guarded(handle:(request:Request,db:VisualPinConnection,owner:string)=>Promise<Response>,read=false) {
-    return async (request:Request)=>{
+    return async (request:Request,...scope:Scope)=>{
       try {
         const origin=request.headers.get('origin'),site=request.headers.get('sec-fetch-site');
-        if ((site&&site!=='same-origin')||!(origin===expectedOrigin(request)||(read&&origin===null&&site==='same-origin'))) return issue('unauthorized',403);
-        const db=await connect();
+        if ((site&&site!=='same-origin')||!(origin===expectedOrigin(request)||(read&&origin===null&&(scoped||site==='same-origin')))) return issue('unauthorized',403);
+        if (scoped&&!visualUuid(scope[0])) return issue('missing',404);
+        const db=await connect(request,...scope);
         const owner=await db?.owner();
         if (!db||!visualUuid(owner)) return issue('unauthorized',401);
         return await handle(request,db,owner);
@@ -106,24 +111,29 @@ export function visualPinHandlers(connect:()=>Promise<VisualPinConnection|null>,
       const summary=projectVisualSummary(generated);
       if (!summary||signal.aborted) return issue('summary_unavailable',503);
       const result=await write(owner,data.revision,messageId,attachmentId,summary);
-      if (result.error) return unavailable();
+      if (result.error) return scoped?rpcIssue(result.error):unavailable();
       if (!visualObject(result.data)) return unavailable();
       if (result.data.status==='stale') return issue('stale',409);
       if (result.data.status==='limit') return issue('limit',409);
+      if (scoped&&result.data.status==='missing') return issue('missing',404);
       return result.data.status==='saved'||result.data.status==='existing'?saved(result.data.pin):unavailable();
     }),
     get:guarded(async (_request,db,owner)=>{
+      if (scoped&&(!db.activeSpace||!await db.activeSpace(owner))) return issue('missing',404);
       if (db.browse) {
         const {data,error}=await db.browse();
         if (error) return rpcIssue(error);
         if (!Array.isArray(data)||data.length>100) return unavailable();
-        return json({pins:data.flatMap(row=>{
+        const cards=data.flatMap(row=>{
           const pin=projectVisualPin(row);
           if (!pin||!visualObject(row)) return [];
           const attachment=canonicalAttachment(row.attachment,owner,pin.attachment_id);
+          if (scoped&&(!attachment||(attachment.mimeType==='application/pdf')!==(pin.kind==='pdf'))) return [];
           return [{...pin,...(attachment?{attachment}:{})}];
-        })});
+        });
+        return json(scoped?{files:cards}:{pins:cards});
       }
+      if (scoped||!db.list) return unavailable();
       const {data,error}=await db.list();
       if (error) return rpcIssue(error);
       if (!Array.isArray(data)||data.length>VISUAL_RECALL_LIMIT) return unavailable();
@@ -133,7 +143,7 @@ export function visualPinHandlers(connect:()=>Promise<VisualPinConnection|null>,
     },true),
     remove:guarded(async (request,db)=>{
       const suffix=new URL(request.url).pathname.split('/').filter(Boolean).at(-1);
-      const body=suffix==='pin'?await readBody(request):{id:suffix};
+      const body=scoped||suffix==='pin'?await readBody(request):{id:suffix};
       if (body instanceof Response) return body;
       if (!visualObject(body)||!exact(body,'id')||!visualUuid(body.id)) return issue('invalid',400);
       const {data,error}=await db.remove(body.id);

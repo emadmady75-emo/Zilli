@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, SpaceTask, SpaceTaskInsert, SpaceTaskPatch } from '../supabase/types.ts';
 import { parseSpaceId } from './contracts.ts';
+import { spaceNameKey,spaceTextKey } from './name.ts';
 
 export type { SpaceTask };
 export type TaskDb=SupabaseClient<Database>;
@@ -127,11 +128,13 @@ export async function deleteSpaceTask(db:TaskDb,uid:string,spaceId:string,id:str
   return !!data;
 }
 
-export type SpaceActionInput={action:'create_task'|'complete_task';spaceName?:string;title:string;dueDate?:string};
+export type SpaceActionInput={action:'create_task'|'complete_task';spaceName?:string;title:string;dueDate?:string}
+  |{action:'list_tasks';spaceName?:string};
 export type SpaceActionOptions={requestId?:string;idempotencyKey?:string;sourceMessageId?:string|null};
 type ActionSuccess<S extends 'created'|'completed'>={status:S;space:SpaceRef;task:SpaceTask};
 type ActionFailure<S extends string>={status:S;spaces?:SpaceRef[]};
 export type SpaceActionResult=ActionSuccess<'created'>|ActionSuccess<'completed'>
+  |{status:'listed';space:SpaceRef;tasks:Pick<SpaceTask,'title'|'due_date'>[];todoCount:number}
   |ActionFailure<'space_not_found'>|ActionFailure<'space_ambiguous'>|ActionFailure<'task_not_found'>
   |ActionFailure<'task_ambiguous'>|ActionFailure<'invalid'>|ActionFailure<'unavailable'>;
 
@@ -142,23 +145,25 @@ export function spaceActionOptionsForChat(savedUserMessageId:string):SpaceAction
 export function parseSpaceActionInput(value:unknown):SpaceActionInput|null {
   const input=record(value);
   if(!input||Object.keys(input).some(key=>!['action','spaceName','title','dueDate'].includes(key)))return null;
+  const spaceName=text(input.spaceName,80);
+  if(input.spaceName!==undefined&&!spaceName)return null;
+  if(input.action==='list_tasks')return Object.hasOwn(input,'title')||Object.hasOwn(input,'dueDate')?null:{action:'list_tasks',...(spaceName?{spaceName}:{})};
   if(input.action!=='create_task'&&input.action!=='complete_task')return null;
-  const title=text(input.title,400), spaceName=text(input.spaceName,80), dueDate=text(input.dueDate,64);
-  if(!title||(input.spaceName!==undefined&&!spaceName)||(input.dueDate!==undefined&&dueDate===null))return null;
+  const title=text(input.title,400),dueDate=text(input.dueDate,64);
+  if(!title||(input.dueDate!==undefined&&(dueDate===null||input.action==='complete_task')))return null;
   return {action:input.action,title,...(spaceName?{spaceName}:{}),...(dueDate?{dueDate}:{})};
 }
 
-function normalizeMatch(value:string) {
-  return value.normalize('NFKC').toLowerCase().replace(/[\u0610-\u061a\u0640\u064b-\u065f\u0670]/gu,'')
-    .replace(/[أإآٱ]/gu,'ا').replace(/ى/gu,'ي').replace(/ة/gu,'ه').replace(/[\s\p{P}]+/gu,' ').trim();
-}
-
-function titleMatches<T extends {title:string}>(rows:T[],name:string):T[] {
-  const needle=normalizeMatch(name);
+function titleMatches<T extends {title:string}>(rows:T[],name:string,workspace=false):T[] {
+  const needle=spaceTextKey(name);
   if(!needle)return [];
-  const normalized=rows.map(row=>({row,title:normalizeMatch(row.title)}));
+  const normalized=rows.map(row=>({row,title:spaceTextKey(row.title)}));
   const exact=normalized.filter(item=>item.title===needle);
-  return (exact.length?exact:needle.length>=2?normalized.filter(item=>item.title.includes(needle)):[]).map(item=>item.row);
+  if(exact.length)return exact.map(item=>item.row);
+  if(!workspace)return needle.length>=2?normalized.filter(item=>item.title.includes(needle)).map(item=>item.row):[];
+  const key=spaceNameKey(name),options=rows.map(row=>({row,key:spaceNameKey(row.title)}));
+  const equivalent=options.filter(item=>item.key===key);
+  return (equivalent.length?equivalent:key.length>=2?options.filter(item=>` ${item.key} `.includes(` ${key} `)):[]).map(item=>item.row);
 }
 
 async function activeSpaces(db:TaskDb,uid:string):Promise<SpaceRef[]> {
@@ -176,6 +181,13 @@ async function openTasks(db:TaskDb,uid:string,spaceId:string) {
     tasks.push(...data);
     if(data.length<pageSize)return tasks;
   }
+}
+
+async function taskBrief(db:TaskDb,uid:string,space:SpaceRef):Promise<SpaceActionResult> {
+  const {data,count,error}=await db.from('space_tasks').select('title,due_date',{count:'exact'}).eq('user_id',uid)
+    .eq('space_id',space.id).eq('status','todo').order('created_at',{ascending:false}).order('id',{ascending:false}).limit(10);
+  if(error||!data)throw error??new Error('Tasks unavailable');
+  return {status:'listed',space,tasks:data,todoCount:count??data.length};
 }
 
 function receiptId(uid:string,key:string):string {
@@ -217,11 +229,12 @@ export async function executeSpaceAction(db:TaskDb,uid:string,activeSpaceId:stri
     if(!space){
       const spaces=await activeSpaces(db,uid);
       if(!action.spaceName)return {status:'space_not_found',spaces};
-      const matches=titleMatches(spaces,action.spaceName);
+      const matches=titleMatches(spaces,action.spaceName,true);
       if(matches.length>1)return {status:'space_ambiguous',spaces:matches};
       if(!matches.length)return {status:'space_not_found',spaces};
       space=matches[0];
     }
+    if(action.action==='list_tasks')return await taskBrief(db,uid,space);
     if(action.action==='create_task'){
       const {data:task,error}=await insertTask(db,uid,space,{title:action.title,due_date:action.dueDate,
         source_message_id:room===space.id?source:null},id);

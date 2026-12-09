@@ -3,7 +3,7 @@ import type { ApplyMemoryResult, HotMemory, MemoryPatch, VaultRecallResult, Vaul
 import type { MessagePage } from '@/lib/timeline/messages';
 import type { Attachment } from '@/lib/attachments/types';
 import type { PersonalityTuner } from '@/lib/personality';
-import type { VisualMemoryRpcFunctions } from '@/lib/memory/visual';
+import type { SpaceVisualMemoryRpcFunctions, VisualMemoryRpcFunctions } from '@/lib/memory/visual';
 import type { Reaction } from '@/lib/timeline/reactions';
 import type { VoicePresetId } from '@/lib/voice/voices';
 import type { Source } from '@/lib/ai/live-search';
@@ -63,4 +63,4 @@ export type Database = { public: { Tables: {
   save_passkey: Rpc<{p_pin:string;p_id:string;p_key:string;p_count:number}, PinResult>;
   remove_passkey: Rpc<{p_pin:string}, PinResult>;
   advance_passkey: Rpc<{p_id:string;p_old:number;p_count:number}, boolean>;
-} & VisualMemoryRpcFunctions; Enums: Empty; CompositeTypes: Empty } };
+} & VisualMemoryRpcFunctions & SpaceVisualMemoryRpcFunctions; Enums: Empty; CompositeTypes: Empty } };

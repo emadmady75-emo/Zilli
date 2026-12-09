@@ -44,10 +44,6 @@ test('task CRUD returns scoped ordered checklist and persists valid changes thro
   assert.equal((await api.create(request('POST',{title:'blocked'},{origin:'https://else.test'}),a)).status,403);
   assert.equal((await api.create(request('POST',{title:'bad',user_id:rival}),a)).status,400);
   assert.equal((await api.list(request('GET'),c)).status,404);
-  const unavailableFiles=await api.files(request('GET'),a);
-  assert.equal(unavailableFiles.status,503);
-  assert.deepEqual(await unavailableFiles.json(),{code:'space_files_unavailable'});
-  assert.equal((await api.files(request('GET'),c)).status,404);
   assert.equal((await api.create(request('POST',{title:'hidden'}),c)).status,404);
   const response=await api.create(request('POST',{title:'  Review proposal  ',due_date:'بكرة'}),a);
   assert.equal(response.status,201);
@@ -161,6 +157,27 @@ test('live endpoint validates origin, authenticated onboarding, body scope, and 
   const absent=await call({...action,spaceName:'Missing'},{'idempotency-key':'call-session-1:tool-4'});
   assert.equal(absent.status,200); assert.deepEqual(await absent.json(),{status:'space_not_found',spaces:[{id,title:'Workflow'}]});
   assert.equal((await f.db.query('select count(*)::int as n from public.space_tasks')).rows[0].n,1);
+});
+
+test('Live reads only open task titles and dates in the named Arabic Space',async t=>{
+  const {liveActionHandler}=await import('../src/app/api/spaces/task-handlers.ts');
+  const {f,db}=await local(t);
+  const id=await seedSpace(f,'مشاريع 6 أكتوبر');
+  const other=await seedSpace(f,'مشاريع نوفمبر');
+  const api=liveActionHandler(async()=>({db,uid:owner}),origin);
+  const call=async body=>(await api(request('POST',body))).json();
+  const a=await call({action:'create_task',spaceName:'مشروع ٦ اكتوبر',title:'راجع العرض',dueDate:'بكرة'});
+  assert.equal(a.status,'created');assert.equal(a.space.id,id);
+  await call({action:'create_task',spaceName:'مشاريع 6 أكتوبر',title:'مهمة مكتملة'});
+  await call({action:'complete_task',spaceName:'مشروع 6 أكتوبر',title:'مهمة مكتملة'});
+  assert.equal((await call({action:'create_task',spaceName:'مشاريع نوفمبر',title:'لا تقرأني'})).space.id,other);
+  assert.deepEqual(await call({action:'list_tasks',spaceName:'لوحة الـمشاريع ٦ أكتوبر'}),{
+    status:'listed',space:{id,title:'مشاريع 6 أكتوبر'},tasks:[{title:'راجع العرض',due_date:'بكرة'}],todoCount:1,
+  });
+  const duplicate=await seedSpace(f,'مساحة 6 أكتوبر');
+  const collision=await call({action:'list_tasks',spaceName:'مشروع 6 أكتوبر'});
+  assert.equal(collision.status,'space_ambiguous');assert.deepEqual(new Set(collision.spaces.map(s=>s.id)),new Set([id,duplicate]));
+  assert.equal((await call({action:'list_tasks',spaceName:'مشاريع 6 أكتوبر',title:'extra'})).status,'invalid');
 });
 
 test('a lost task insert reply recovers its row and still bumps the Space activity timestamp',async t=>{

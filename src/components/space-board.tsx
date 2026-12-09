@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ClipboardList, FileText, Image, Plus, Trash2 } from 'lucide-react';
-import type { VisualMemoryCard } from '@/lib/memory/visual';
 import type { Language } from '@/lib/preferences';
 import { parseSpaceId } from '@/lib/spaces/contracts';
 import type { SpaceTask } from '@/lib/supabase/types';
 import { MessageAttachments } from './chat-attachments';
+import { VisualMemoryNotice, type VisualMemories } from './visual-memories';
 
 export const boardCopy={
   en:{board:'Project Board',chat:'Chat',open:'Open tasks',tasks:'Checklist',files:'Project files',title:'Task title',addHint:'Add a new task…',due:'Due date (optional)',dueHint:'e.g. Friday',add:'Add task',remove:'Delete task',completed:'Tasks completed',empty:'No tasks yet. Add something to work on.',noFiles:'No pinned project files yet.',filesUnavailable:'Project files are currently unavailable.',
-    loading:'Loading…',loadFailed:'Couldn’t load tasks.',saveFailed:'Couldn’t save the task change. Try again.',retry:'Try again',created:'Added to',checked:'Completed in'},
+    loading:'Loading…',loadFailed:'Couldn’t load tasks.',saveFailed:'Couldn’t save the task change. Try again.',retry:'Try again',unpin:'Unpin file',unpinning:'Unpinning…',created:'Added to',checked:'Completed in'},
   ar:{board:'لوحة المشروع',chat:'المحادثة',open:'المهام المفتوحة',tasks:'المهام',files:'ملفات المشروع',title:'عنوان المهمة',addHint:'أضف مهمة جديدة…',due:'تاريخ الاستحقاق (اختياري)',dueHint:'مثلاً الجمعة',add:'أضف مهمة',remove:'احذف المهمة',completed:'المهام المكتملة',empty:'لسه مفيش مهام. ضيف أول حاجة حابب تشتغل عليها.',noFiles:'لسه مفيش ملفات متثبّتة في المشروع.',filesUnavailable:'ملفات المشروع مش متاحة حاليًا.',
-    loading:'بنحمّل…',loadFailed:'مقدرناش نحمّل المهام.',saveFailed:'مقدرناش نحفظ تغيير المهمة. جرّب تاني.',retry:'جرّب تاني',created:'أضيفت لمساحة',checked:'اكتملت في مساحة'},
+    loading:'بنحمّل…',loadFailed:'مقدرناش نحمّل المهام.',saveFailed:'مقدرناش نحفظ تغيير المهمة. جرّب تاني.',retry:'جرّب تاني',unpin:'فك تثبيت الملف',unpinning:'بنفك التثبيت…',created:'أضيفت لمساحة',checked:'اكتملت في مساحة'},
 } as const;
 
 type TaskPage={tasks:SpaceTask[];todoCount:number;doneCount:number};
@@ -79,7 +79,7 @@ export function useSpaceTasks(spaceId:string|null) {
   return {page,load,pending,failed,refresh,change};
 }
 
-export function SpaceBoard({spaceId,language,open,board}:{spaceId:string;language:Language;open:boolean;board:ReturnType<typeof useSpaceTasks>}) {
+export function SpaceBoard({language,open,board,files}:{language:Language;open:boolean;board:ReturnType<typeof useSpaceTasks>;files:VisualMemories}) {
   const text=boardCopy[language], heading=useId();
   const [title,setTitle]=useState(''), [due,setDue]=useState('');
   const titleInput=useRef<HTMLInputElement>(null);
@@ -113,34 +113,24 @@ export function SpaceBoard({spaceId,language,open,board}:{spaceId:string;languag
         {failed&&<p className="hint" role="status">{text.saveFailed}</p>}
       </>}
     </section>
-    <ProjectFiles spaceId={spaceId} language={language} open={open}/>
+    <ProjectFiles memory={files} language={language}/>
   </section>;
 }
 
-function ProjectFiles({spaceId,language,open}:{spaceId:string;language:Language;open:boolean}) {
+function ProjectFiles({memory,language}:{memory:VisualMemories;language:Language}) {
   const text=boardCopy[language];
-  const [result,setResult]=useState<VisualMemoryCard[]|'unavailable'|'error'>();
-
-  useEffect(()=>{
-    if(!open||result!==undefined)return;
-    let current=true;
-    void fetch(`/api/spaces/${spaceId}/files`,{cache:'no-store'}).then(async response=>{
-      if(response.status===503||response.status===404)return 'unavailable' as const;
-      if(!response.ok)throw new Error('Project files could not be loaded');
-      const {files}=await response.json() as {files:VisualMemoryCard[]};
-      if(!Array.isArray(files))throw new Error('Unexpected project files response');
-      return files;
-    }).then(value=>{if(current)setResult(value);}).catch(()=>{if(current)setResult('error');});
-    return ()=>{current=false;};
-  },[open,result,spaceId]);
   const date=new Intl.DateTimeFormat(language==='ar'?'ar-EG':'en',{dateStyle:'medium'});
   return <section className="space-board-section">
     <header><h3>{text.files}</h3></header>
-    {result===undefined?<p className="hint" role="status">{text.loading}</p>:result==='unavailable'?<p className="hint" role="status">{text.filesUnavailable}</p>:result==='error'?<div className="space-board-status" role="status"><p>{text.filesUnavailable}</p><button className="text-button" type="button" onClick={()=>setResult(undefined)}>{text.retry}</button></div>:!result.length?<p className="hint">{text.noFiles}</p>:<ul className="space-file-list">{result.map(file=>{
+    {!memory.loaded&&(memory.error?<div className="space-board-status" role="status"><p>{text.filesUnavailable}</p><button type="button" className="text-button" onClick={()=>void memory.refresh()}>{text.retry}</button></div>:<p className="hint" role="status">{text.loading}</p>)}
+    {memory.loaded&&!memory.pins.length&&<p className="hint">{text.noFiles}</p>}
+    {!!memory.pins.length&&<ul className="space-file-list">{memory.pins.map(file=>{
       const Icon=file.kind==='image'?Image:FileText;
       return <li key={file.id}><div className="space-file-copy"><Icon size={18} aria-hidden="true"/><div><strong dir="auto">{file.title}</strong><p dir="auto">{file.summary}</p>{Number.isFinite(Date.parse(file.created_at))&&<time dateTime={file.created_at}>{date.format(new Date(file.created_at))}</time>}</div></div>
-        {file.attachment&&<MessageAttachments items={[file.attachment]} language={language}/>}</li>;
+        {file.attachment&&<MessageAttachments items={[file.attachment]} language={language}/>}
+        <button className="text-button" type="button" aria-label={`${text.unpin}: ${file.title}`} disabled={!!memory.busy} onClick={()=>void memory.mutate({pin:file})}>{memory.busy===file.attachment_id?text.unpinning:text.unpin}</button></li>;
     })}</ul>}
+    {memory.loaded&&<VisualMemoryNotice memory={memory} language={language}/>}
   </section>;
 }
 

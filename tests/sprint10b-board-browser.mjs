@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 export async function checkProjectBoard({page,lang,origin,selected,name,backend,composer,send}) {
   const ar=lang==='ar';
-  const labels=ar?{board:'لوحة المشروع',chat:'المحادثة',title:'عنوان المهمة',due:'تاريخ الاستحقاق (اختياري)',remove:'احذف المهمة',files:'ملفات المشروع',unavailable:'ملفات المشروع مش متاحة حاليًا.'}
-    :{board:'Project Board',chat:'Chat',title:'Task title',due:'Due date (optional)',remove:'Delete task',files:'Project files',unavailable:'Project files are currently unavailable.'};
+  const labels=ar?{board:'لوحة المشروع',chat:'المحادثة',title:'عنوان المهمة',due:'تاريخ الاستحقاق (اختياري)',remove:'احذف المهمة',files:'ملفات المشروع',empty:'لسه مفيش ملفات متثبّتة في المشروع.'}
+    :{board:'Project Board',chat:'Chat',title:'Task title',due:'Due date (optional)',remove:'Delete task',files:'Project files',empty:'No pinned project files yet.'};
   const board=page.getByRole('region',{name:labels.board,exact:true});
   const toggle=page.getByRole('button',{name:labels.board,exact:true});
   const badge=toggle.locator('[data-open-tasks]');
@@ -22,11 +22,7 @@ export async function checkProjectBoard({page,lang,origin,selected,name,backend,
   await composer.fill('Draft stays in chat');
   const footer=page.locator('footer.compose');
   const before=await footer.boundingBox();
-  const unavailable=page.waitForResponse(response=>new URL(response.url()).pathname===`/api/spaces/${selected}/files`);
   await open();
-  const fileResponse=await unavailable;
-  assert.equal(fileResponse.status(),503);
-  assert.deepEqual(await fileResponse.json(),{code:'space_files_unavailable'});
   await footer.waitFor({state:'hidden'});
   if(ar){
     const geometry=await board.evaluate(panel=>{
@@ -41,7 +37,7 @@ export async function checkProjectBoard({page,lang,origin,selected,name,backend,
     assert.deepEqual(geometry.scroll,[0,0]);
   }
   await board.getByRole('heading',{name:labels.files,exact:true}).waitFor();
-  await board.getByText(labels.unavailable,{exact:true}).waitFor();
+  await board.getByText(labels.empty,{exact:true}).waitFor();
   await page.getByRole('button',{name:labels.chat,exact:true}).click();
   await footer.waitFor();
   assert.equal(await composer.inputValue(),'Draft stays in chat');
@@ -76,7 +72,7 @@ export async function checkProjectBoard({page,lang,origin,selected,name,backend,
   assert.equal(await checkbox(taskName).count(),0);
   assert.deepEqual(await readTasks(),{tasks:[],todoCount:0,doneCount:0});
   await page.getByRole('button',{name:labels.chat,exact:true}).click();
-  console.log(`PASS: ${lang} project board: safe file fallback and task add/toggle/delete persisted across reload`);
+  console.log(`PASS: ${lang} project board: empty files and task add/toggle/delete persisted across reload`);
 
   if(ar)return;
   await composer.fill('Add a task: review the scope');

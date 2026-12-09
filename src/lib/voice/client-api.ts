@@ -191,17 +191,19 @@ export async function requestCallSummary(callId: string, durationMs: number, req
 }
 
 export type LiveCredential = {token:string;model:string;searchEnabled?:boolean;spaceTasksEnabled?:boolean};
-export async function requestLiveToken(parent:AbortSignal,withoutTools=false):Promise<LiveCredential|null> {
+export type LiveTokenMode = 'default'|'withoutSearch'|'withoutTools';
+export async function requestLiveToken(parent:AbortSignal,mode:LiveTokenMode='default'):Promise<LiveCredential|null> {
   return bounded(4_000,parent,async signal=>{
     const response=await fetch('/api/voice/live-token',{
-      ...json({timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Africa/Cairo',clientIsoTime:new Date().toISOString(),...(withoutTools?{withoutTools:true}:{})}),signal,
+      ...json({timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'Africa/Cairo',clientIsoTime:new Date().toISOString(),...(mode==='default'?{}:{[mode]:true})}),
+      credentials:'same-origin',redirect:'error',cache:'no-store',signal,
     });
     if (!response.ok) return null;
     const data=record(await response.json());
     if (data?.fallback || typeof data?.token!=='string' || !data.token.startsWith('auth_tokens/')
       || typeof data.model!=='string' || !data.model || typeof data.expiresAt!=='string' || !(Date.parse(data.expiresAt)>Date.now())) return null;
-    return {token:data.token,model:data.model,searchEnabled:!withoutTools&&data.searchEnabled===true,
-      spaceTasksEnabled:!withoutTools&&data.spaceTasksEnabled===true};
+    return {token:data.token,model:data.model,searchEnabled:mode==='default'&&data.searchEnabled===true,
+      spaceTasksEnabled:mode!=='withoutTools'&&data.spaceTasksEnabled===true};
   });
 }
 

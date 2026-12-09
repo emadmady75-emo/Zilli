@@ -1,5 +1,6 @@
 // Point MARED_SPACES_APP_DIR at a credential-free app directory with a parent-built .next.
 // Optional --dev creates an independent scratch directory, without a build or repository .env files.
+// Optional --files-only runs the scoped file flow without setting the service-role key.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,10 +12,12 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { demoAccount, fixture } from './supabase-fixture.mjs';
 import { checkProjectBoard } from './sprint10b-board-browser.mjs';
+import { checkProjectFiles, syntheticDescription } from './sprint10c-files-browser.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const scratch=process.env.LOCALAPPDATA?join(process.env.LOCALAPPDATA,'hermes','cache','scratch'):process.env.TMPDIR;
 const dev=process.argv.includes('--dev');
+const filesOnly=process.argv.includes('--files-only');
 const builtDir=process.env.MARED_SPACES_APP_DIR;
 assert.ok(dev||builtDir,'Set MARED_SPACES_APP_DIR to the credential-free parent build directory or use --dev');
 assert.ok(scratch,'Set TMPDIR to a writable scratch directory');
@@ -24,11 +27,22 @@ if(!dev){
 }
 const backend = await fixture();
 const modelCalls = [];
+const geminiCalls = [];
 let heldTurn;
 const model = createServer(async (req, res) => {
   const parts = [];
   for await (const chunk of req) parts.push(chunk);
   const turn = JSON.parse(Buffer.concat(parts).toString());
+  if(req.url.startsWith('/v1beta/models/')&&req.headers['x-goog-api-key']==='synthetic-spaces-gemini'){
+    const summary=turn.systemInstruction.parts[0].text.startsWith('Describe only the explicitly pinned image or PDF');
+    geminiCalls.push({...turn,summary});
+    const lang=summary?JSON.parse(turn.contents.at(-1).parts[0].text).language:null;
+    const text=summary?JSON.stringify(syntheticDescription[lang]):'[[MOOD:anchor]]\nSynthetic vision reply';
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    res.end(`data: ${JSON.stringify({candidates:[{content:{parts:[{text}]},finishReason:'STOP'}]})}\n\n`);
+    return;
+  }
+  if(req.url!=='/v1/chat/completions') {res.writeHead(404);res.end();return;}
   modelCalls.push(turn);
   const latest=turn.messages.at(-1).content;
   res.writeHead(200, {'content-type':'text/event-stream'});
@@ -58,7 +72,7 @@ try {
   sandbox=await mkdtemp(join(scratch,'zilli-spaces-browser-'));
   const appDir=dev?sandbox:builtDir;
   const fonts=join(sandbox,'fonts.cjs'), networkGuard=join(sandbox,'loopback-only.cjs');
-  await writeFile(networkGuard,`const fetchReal=globalThis.fetch;globalThis.fetch=(input,init)=>{const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);return ['localhost','127.0.0.1','[::1]'].includes(url.hostname)?fetchReal(input,init):Promise.reject(new Error('Non-loopback request blocked in Spaces fixture'));};`);
+
   if(dev){
     for(const entry of ['src','public','package.json','next.config.mjs','postcss.config.mjs','tsconfig.json'])
       await cp(join(root,entry),join(sandbox,entry),{recursive:true});
@@ -75,6 +89,13 @@ try {
   await backend.db.exec("select public.complete_onboarding('QA','Workspace QA','male','mared_classic','#6366F1','en','dark',null)");
   await backend.db.query('insert into public.messages(role,content) values ($1,$2)', ['assistant', mainNote]);
   const modelPort = await listen(model);
+  await writeFile(networkGuard,`const fetchReal=globalThis.fetch;globalThis.fetch=(input,init)=>{
+    const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);
+    const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+    if(url.origin==='https://generativelanguage.googleapis.com'&&/^\\/v1beta\\/models\\/[a-z0-9._-]+:streamGenerateContent$/.test(url.pathname)&&headers.get('x-goog-api-key')==='synthetic-spaces-gemini')
+      return fetchReal(new URL(url.pathname+url.search,'http://127.0.0.1:${modelPort}'),{...init,redirect:'error'});
+    return ['localhost','127.0.0.1','[::1]'].includes(url.hostname)?fetchReal(input,init):Promise.reject(new Error('Non-loopback request blocked in Spaces fixture'));
+  };`);
   const probe = createServer();
   const port = await listen(probe);
   await new Promise(resolve => probe.close(resolve));
@@ -85,9 +106,10 @@ try {
       ...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(path|systemroot|windir|localappdata|userprofile|home|tmp|temp|tmpdir)$/i.test(key))),
       NODE_OPTIONS:`--require "${networkGuard.replaceAll('\\','/')}"`, ...(dev?{NEXT_FONT_GOOGLE_MOCKED_RESPONSES:fonts}:{}),
       NEXT_TELEMETRY_DISABLED:'1', MARED_APP_URL:origin, NEXT_PUBLIC_SUPABASE_URL:backend.url,
-      NEXT_PUBLIC_SUPABASE_ANON_KEY:backend.apiKey, SUPABASE_SERVICE_ROLE_KEY:backend.serviceKey,
+      NEXT_PUBLIC_SUPABASE_ANON_KEY:backend.apiKey, ...(!filesOnly?{SUPABASE_SERVICE_ROLE_KEY:backend.serviceKey}:{}),
+      MARED_LOCAL_ATTACHMENTS:'1', MARED_UPLOADS_DIR:join(sandbox,'uploads'),
       AI_PROVIDER:'openai_compatible', AI_MODEL:'spaces-fixture', AI_BASE_URL:`http://127.0.0.1:${modelPort}/v1`,
-      AI_API_KEY:'', AI_FALLBACK_ORDER:'gemini,groq,openrouter', GEMINI_API_KEY:'', GROQ_API_KEY:'', OPENROUTER_API_KEY:'',
+      AI_API_KEY:'', AI_FALLBACK_ORDER:'gemini,groq,openrouter', GEMINI_API_KEY:'synthetic-spaces-gemini', GROQ_API_KEY:'', OPENROUTER_API_KEY:'',
       MEMORY_AI_PROVIDER:'off', AI_GOOGLE_SEARCH:'off',
     },
     stdio:['ignore','pipe','pipe'],
@@ -165,7 +187,9 @@ try {
         assert.ok(geometry.compose.bottom>=842&&geometry.compose.bottom<=844);
         for (const input of geometry.inputs) assert.ok(input.left>=0&&input.right<=390&&input.top>=geometry.compose.top&&input.bottom<=844&&input.height>=44);
       }
-      await checkProjectBoard({page,lang:layout.lang,origin,selected,name,backend,composer,send:layout.send});
+      if(!filesOnly)await checkProjectBoard({page,lang:layout.lang,origin,selected,name,backend,composer,send:layout.send});
+      await checkProjectFiles({page,lang:layout.lang,origin,selected,composer,send:layout.send,geminiCalls});
+      if(filesOnly){assert.deepEqual(errors,[]);continue;}
       await composer.fill(note);
       await btn(layout.send).click();
       await exact(note,log).waitFor();
@@ -254,7 +278,7 @@ try {
         const archiveResponse=page.waitForResponse(response=>response.request().method()==='PATCH'&&new URL(response.url()).pathname===`/api/spaces/${selected}`);
         await btn('أرشفة',page.getByRole('dialog',{name:'أرشفة',exact:true})).click();
         const archived=await archiveResponse;
-        assert.equal(archived.status(),200,await archived.text());
+        assert.equal(archived.status(),200);
         await btn(name,drawer).waitFor({state:'detached'});
         // The application role intentionally cannot see archived rows. Audit persistence locally.
         await backend.db.transaction(async tx=>{

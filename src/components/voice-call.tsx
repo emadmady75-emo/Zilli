@@ -19,6 +19,7 @@ export type VoiceCallProps = {
   reducedMotion?: boolean;
   onClose: () => void;
   onMessages: (messages: Message[]) => void;
+  onSpaceTaskChange?: (spaceId:string) => void;
 };
 
 const COPY = {
@@ -89,7 +90,7 @@ function CallTimer({ startedAt, label }: { startedAt: number | null; label: stri
   return <span className={styles.timer} role="timer" aria-label={label} aria-live="off" dir="ltr">{digits}</span>;
 }
 
-export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion = false, onClose, onMessages }: VoiceCallProps) {
+export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion = false, onClose, onMessages, onSpaceTaskChange }: VoiceCallProps) {
   const copy = COPY[language];
   const labelId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -99,7 +100,7 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
   const endButton = useRef<HTMLButtonElement>(null);
   const session = useRef<VoiceCallSession | null>(null);
   const motionAllowed = useRef(false);
-  const callbacks = useRef({ onClose, onMessages });
+  const callbacks = useRef({ onClose, onMessages, onSpaceTaskChange });
   const [state, setState] = useState<CallState>(initialCallState);
   const [audioKey, setAudioKey] = useState(0);
   const [captions, setCaptions] = useState(false);
@@ -132,7 +133,7 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
     };
   }, []);
 
-  useLayoutEffect(() => { callbacks.current = { onClose, onMessages }; }, [onClose, onMessages]);
+  useLayoutEffect(() => { callbacks.current = { onClose, onMessages, onSpaceTaskChange }; }, [onClose, onMessages, onSpaceTaskChange]);
   useLayoutEffect(() => {
     const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
     const updateMotion = () => {
@@ -176,6 +177,7 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
     if (!audio.current || session.current) return;
     const next = new VoiceCallSession({ audio: audio.current, language, gender,
       onState: updateState, onCaption: setCaption, onMessage: message => callbacks.current.onMessages([message]),
+      onSpaceTaskChange: id => callbacks.current.onSpaceTaskChange?.(id),
       onLevel: level => {
         // Write one compositor-only input without re-rendering the UI at audio frame rate.
         const style = pulse.current?.style;

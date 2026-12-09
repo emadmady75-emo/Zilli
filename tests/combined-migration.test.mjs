@@ -28,8 +28,10 @@ test('fresh-project bootstrap runs twice, keeps user rows and provisions a priva
       (select count(*)::int from pg_policies where schemaname='storage' and policyname like 'zilli_attachment_%') as storage_policies,
       has_function_privilege('anon','public.wipe_user_memory()','EXECUTE') as anon_wipe,
       to_regclass('mared_private.visual_memories') is not null as visuals,
+      has_function_privilege('authenticated','public.commit_space_visual_memory(uuid,uuid,uuid,uuid,text,text)','EXECUTE') as scoped_commit,
+      has_function_privilege('service_role','public.commit_space_visual_memory(uuid,uuid,uuid,uuid,text,text)','EXECUTE') as service_scoped_commit,
       exists(select 1 from information_schema.columns where table_schema='public' and table_name='companion_settings' and column_name='personality_tuner') as tuner`)).rows[0];
-    assert.deepEqual(check,{bucket_public:false,storage_policies:3,anon_wipe:false,visuals:true,tuner:true});
+    assert.deepEqual(check,{bucket_public:false,storage_policies:3,anon_wipe:false,visuals:true,scoped_commit:true,service_scoped_commit:false,tuner:true});
     await db.exec('set role authenticated');
     await db.query("select set_config('request.jwt.claim.sub',$1,false)",[owner]);
     await db.query("insert into storage.objects(bucket_id,name) values('zilli-uploads',$1)",[`${owner}/qa.png`]);

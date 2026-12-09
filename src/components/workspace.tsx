@@ -95,7 +95,10 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   const [mirror,setMirror] = useState(false);
   const [switcher,setSwitcher] = useState(false);
   const [callNotice,setCallNotice] = useState(false);
-  const visualMemory=useVisualMemories();
+  // Files belong to this keyed room. The global Mirror only reads Main pins
+  // when explicitly opened from a Space; it never receives project pins.
+  const visualMemory=useVisualMemories(space?{spaceId:space.id}:waitingForSpace?null:'main');
+  const mirrorMemory=useVisualMemories(space&&mirror?'main':null);
   const openVisualMemory=useCallback(()=>setMirror(true),[]);
   const [historyPage,setHistoryPage] = useState(emptyTimeline);
   const { messages,nextCursor } = historyPage;
@@ -437,6 +440,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
     callEpoch.current++;
     closeCall();
     visualMemory.clear();
+    mirrorMemory.clear();
     latestRequest.current?.abort();latestRequest.current=null;
     knownHead.current=null;
     olderRequest.current?.abort();olderRequest.current=null;
@@ -483,8 +487,8 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
   </div></header>
   <main className="room"><CompanionStage companionName={draft.name} avatarPreset={draft.avatar} auraColor={draft.aura} moment={messages.length<2?copy.cafe:copy.moment}
     present={pending?`${draft.name} · ${phase==='thinking'?thinking:speaking}`:mood?copy[feeling[mood]]:copy.present} moodTag={mood} isThinking={phase==='thinking'} isStreaming={phase==='speaking'}
-    typing={composing&&!pending&&!!entry.trim()} language={language} reducedMotion={draft.reducedMotion} visualPinCount={visualMemory.pins.length}
-    visualPinJumpKey={visualMemory.pins[0]?.message_id} onVisualPinJump={openVisualMemory}
+    typing={composing&&!pending&&!!entry.trim()} language={language} reducedMotion={draft.reducedMotion} visualPinCount={space?0:visualMemory.pins.length}
+    visualPinJumpKey={space?undefined:visualMemory.pins[0]?.message_id} onVisualPinJump={openVisualMemory}
     isCompact={compact} toggleLabel={compact?copy.expandStage:copy.shrinkStage} onToggle={toggleStage} onCall={openCall} callDisabled={callDisabled}/>
     <section className="glass conversation" data-board-open={boardOpen||undefined} aria-labelledby="room-title"
       onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(boardOpen)return;dragDepth.current++;if(!pending&&!voice.recording&&state==='ready')setDragging(true);}}}
@@ -495,7 +499,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       {space?<SpaceContext space={space} language={language} onMain={goMain} boardOpen={boardOpen} boardDisabled={voice.recording} todoCount={board.page?.todoCount} onBoard={showBoard}/>:<header className="conversation-header"><h2 id="room-title" tabIndex={-1}><MessagesSquare size={18}/> {copy.room}</h2></header>}
       <audio ref={listenAudio} hidden preload="none"/>
       <span role="status" className="sr-only">{listening?.phase==='failed'?messageListenCopy[language].failed:listening?.phase==='retry'?messageListenCopy[language].retry:''}</span>
-      {space&&<SpaceBoard spaceId={space.id} language={language} open={boardOpen} board={board}/>}
+      {space&&<SpaceBoard language={language} open={boardOpen} board={board} files={visualMemory}/>}
       <div className="timeline" id={space?'space-chat-history':undefined} hidden={boardOpen} ref={timeline} role="log" aria-labelledby="room-title" tabIndex={0} onLoadCapture={syncStickyTimeline} onScroll={e=>{
         const a=e.currentTarget,extent=a.scrollHeight-a.clientHeight;
         if(!a.clientHeight)return;
@@ -534,7 +538,7 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
                 :assistantVoiceNote?<VoiceNotePlayer key={`${voicePreset}:${language}`} language={language} listen={listenControl} duration={activeListen?.duration}><MessageMarkdown text={text}/></VoiceNotePlayer>
                 :text&&(m.role==='assistant'&&!isVaultPlaceholder(m.content)?<MessageMarkdown text={text}/>:<p dir="auto">{text}</p>)}
               <MessageAttachments items={m.attachments} language={language}/>
-              {spaceId==='main'&&m.role==='user'&&<PinAttachments messageId={m.id} items={m.attachments} language={language} memory={visualMemory}/>}
+              {m.role==='user'&&<PinAttachments messageId={m.id} items={m.attachments} language={language} memory={visualMemory}/>}
               <SourceList label={copy.googleSuggestions} links={sessionReplies[m.id]?.suggestions}/>
               <SourceList label={copy.webSources} links={sessionReplies[m.id]?.sources??m.search_sources}/>
               <MessageReactionBadges id={m.id} language={language} companionName={saved.name} user={m.user_reaction} companion={m.companion_reaction} busy={busy} onRemove={()=>void reactTo(m.id,null)}/>
@@ -564,14 +568,14 @@ function Room({ saved, onSave, hasPin, onPin, lock, biometrics, onBio, providerL
       {fileError&&<div className="chat-alert" role="status"><span>{fileCopy[fileError]}</span>{fileError==='vision'&&<button className="text-button" type="button" onClick={retryReply}>{copy.retry}</button>}</div>}
       {chatError && <div className="chat-alert" role="status"><span>{chatError==='quoteUnavailable'?chatQuoteCopy[language].failed:copy[chatError]}</span>{chatError!=='vaultRetry'&&chatError!=='quoteUnavailable'&&<button type="button" className="text-button" onClick={retryReply}>{copy.retry}</button>}</div>}
       {reactionError&&<div className="chat-alert" role="status"><span>{messageActionCopy[language].failed}</span></div>}
-      {spaceId==='main'&&!mirror&&messages.some(m=>m.attachments?.length)&&<VisualMemoryNotice memory={visualMemory} language={language}/>}
+      {!mirror&&messages.some(m=>m.attachments?.length)&&<VisualMemoryNotice memory={visualMemory} language={language}/>}
       </>}
       </footer>
     </section>
   </main>
   {settings && <SettingsDrawer providerLabel={providerLabel} lastModel={lastModel} saved={saved} hasPin={hasPin} biometrics={biometrics} onBio={onBio} close={() => {setSettings(null);setDraft(saved);}} preview={setDraft} onSave={c => {onSave(c);setDraft(c);}} onPin={onPin} onWipe={reset} privacyFirst={settings === 'privacy'} onLock={handleLock} lockDisabled={lockDisabled} onPulse={showPulse} onMirror={()=>{setSettings(null);setDraft(saved);setMirror(true);}}/>}
-  {mirror && <MemoryMirror companionName={saved.name} hasPin={hasPin} visualMemory={visualMemory} onClose={()=>setMirror(false)}/>}
-  {call&&spaceId==='main'&&<VoiceCall language={language} name={saved.name} gender={saved.gender} avatar={saved.avatar} aura={saved.aura} reducedMotion={saved.reducedMotion} onClose={closeCall} onMessages={addVoiceMessages}/>}
+  {mirror && <MemoryMirror companionName={saved.name} hasPin={hasPin} visualMemory={space?mirrorMemory:visualMemory} onClose={()=>setMirror(false)}/>}
+  {call&&spaceId==='main'&&<VoiceCall language={language} name={saved.name} gender={saved.gender} avatar={saved.avatar} aura={saved.aura} reducedMotion={saved.reducedMotion} onClose={closeCall} onMessages={addVoiceMessages} onSpaceTaskChange={()=>{void refreshSpaces();}}/>}
   {switcher&&<SpacesDrawer workspace={workspace} language={language} onClose={()=>setSwitcher(false)}/>}
   {callNotice&&<SpaceCallNotice language={language} cancel={()=>setCallNotice(false)} onMain={goMain}/>}
   </div>;

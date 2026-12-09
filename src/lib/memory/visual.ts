@@ -83,3 +83,12 @@ export type VisualMemoryRpcFunctions={
   browse_visual_memories:{Args:Record<never,never>;Returns:unknown};
   delete_visual_memory:{Args:{p_id:string};Returns:'deleted'|'missing'};
 };
+
+type SpaceVisualScope={p_space_id:string};
+type SpaceVisualSource=SpaceVisualScope & {p_message_id:string;p_attachment_id:string};
+export type SpaceVisualMemoryRpcFunctions={
+  list_space_visual_memories:{Args:SpaceVisualScope;Returns:unknown};
+  prepare_space_visual_memory:{Args:SpaceVisualSource;Returns:unknown};
+  commit_space_visual_memory:{Args:SpaceVisualSource & {p_revision:string;p_title:string;p_summary:string};Returns:unknown};
+  delete_space_visual_memory:{Args:SpaceVisualScope & {p_id:string};Returns:'deleted'|'missing'};
+};

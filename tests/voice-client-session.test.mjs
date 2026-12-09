@@ -16,8 +16,8 @@ function browser(t, live = false) {
     fetchPaths.push({path,options});
     if (path==='/api/voice/live-token') return Response.json(live
       ? {token:'auth_tokens/fixture',model:'gemini-4-live',voiceName:'Aoede',expiresAt:new Date(Date.now()+60_000).toISOString(),
-        searchEnabled:live!=='task-only'&&!JSON.parse(options.body).withoutTools,
-        spaceTasksEnabled:live==='task-only'&&!JSON.parse(options.body).withoutTools}
+        searchEnabled:live!=='task-only'&&!JSON.parse(options.body).withoutTools&&!JSON.parse(options.body).withoutSearch,
+        spaceTasksEnabled:(live==='task-only'||live==='both')&&!JSON.parse(options.body).withoutTools}
       : {fallback:true,reason:'disabled'});
     if (path==='/api/voice/live-turn') {
       const {turnId,userText,assistantText}=JSON.parse(options.body);
@@ -209,6 +209,33 @@ test('failed Live setup with search retries once without tools on the same mic',
   assert.equal(states.at(-1).provider,'gemini_live');
   assert.deepEqual(fixture.fetchPaths.filter(x=>x.path==='/api/voice/live-token').map(x=>JSON.parse(x.options.body).withoutTools),[undefined,true]);
   session.dispose();
+});
+
+test('a rejected combined Live setup retries without search on the same mic', async t=>{
+  const fixture=browser(t,'both'), attempts=[], states=[];
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state),liveFactory:config=>{
+    attempts.push([config.searchEnabled,config.spaceTasksEnabled]);
+    return {start:async()=>{if(config.searchEnabled)throw new Error('Live setup refused');},setMic:()=>{},interrupt:()=>{},close:()=>{},finishInput:()=>{}};
+  }}));
+  await session.start();
+  assert.deepEqual(attempts,[[true,true],[false,true]]);
+  assert.equal(fixture.requestedPermissions,1);
+  assert.equal(states.at(-1).provider,'gemini_live');
+  assert.deepEqual(fixture.fetchPaths.filter(x=>x.path==='/api/voice/live-token').map(x=>JSON.parse(x.options.body).withoutSearch),[undefined,true]);
+});
+
+test('Space mutation receipts notify the call owner only from its currently active Live engine', async t=>{
+  const fixture=browser(t,'task-only'), changed=[];
+  let active;
+  const session=fixture.createSession(options(fixture,{onSpaceTaskChange:id=>changed.push(id),liveFactory:config=>{
+    active=config;
+    return {start:async()=>{},setMic:()=>{},interrupt:()=>{},close:()=>{},finishInput:()=>{}};
+  }}));
+  await session.start();
+  active.onSpaceTaskChange('changed-space');
+  active.onFailure();
+  active.onSpaceTaskChange('stale-space');
+  assert.deepEqual(changed,['changed-space']);
 });
 
 test('a failed task-only setup gets a fresh all-tools-disabled token before classic fallback', async t=>{

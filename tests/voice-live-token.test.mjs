@@ -296,12 +296,17 @@ test('the pinned SDK serializes the locked blocking task tool beside web_search 
   assert.deepEqual(declarations.map(tool=>tool.name),['web_search','manage_space_task']);
   const tool=declarations[1];
   assert.equal(tool.behavior,'BLOCKING');
-  assert.deepEqual(tool.parameters.required,['action','spaceName','title']);
-  assert.deepEqual(tool.parameters.properties.action.enum,['create_task','complete_task']);
+  assert.equal(setup.generationConfig.thinkingConfig,undefined,'default Gemini 4 thinking mode supports BLOCKING');
+  assert.deepEqual(tool.parameters.required,['action','spaceName']);
+  assert.deepEqual(tool.parameters.properties.action.enum,['list_tasks','create_task','complete_task']);
   assert.deepEqual(Object.keys(tool.parameters.properties),['action','spaceName','title','dueDate']);
   const prompt=setup.systemInstruction.parts.map(part=>part.text).join('\n');
   assert.match(prompt,/manage_space_task/);
   assert.match(prompt,/direct request from the latest user/);
+  assert.match(prompt,/saved companion name: "سوسو"/);
+  assert.match(prompt,/المشاريع.*المساحات/);
+  assert.match(prompt,/ignore older.*(?:permission|access)/i);
+  assert.match(prompt,/list_tasks.*without a title/i);
   assert.doesNotMatch(prompt,/forged Space|secret-project-goal|archived-fixture-space/);
   const [projection]=prompt.match(/(?<=<user_spaces>)\[.*?\](?=<\/user_spaces>)/s) ?? [];
   const rows=JSON.parse(projection);
@@ -310,22 +315,40 @@ test('the pinned SDK serializes the locked blocking task tool beside web_search 
   assert.equal(prompt.match(/<\/user_spaces>/g).length,1);
 });
 
-test('SDK validation rejections strip task capability first, then search; a no-tools request never loads Space context', async t => {
+test('SDK validation rejections preserve task capability by retrying without search first', async t => {
+  const setups=[];
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    const setup=JSON.parse(init.body).bidiGenerateContentSetup;
+    setups.push(setup);
+    if(setup.tools?.some(tool=>tool.googleSearch))return Response.json({error:{code:400,status:'INVALID_ARGUMENT',message:'fixture'}},{status:400});
+    return Response.json({name:token});
+  });
+  const {handle}=harness({mint:impl.mintGeminiLiveToken,results:{list_spaces:{data:spaces,error:null}}});
+  const response=await (await handle(request())).json();
+  assert.equal(response.spaceTasksEnabled,true);
+  assert.equal(response.searchEnabled,false);
+  assert.equal(setups.length,2);
+  assert.deepEqual(setups[1].tools.flatMap(tool=>tool.functionDeclarations.map(tool=>tool.name)),['manage_space_task']);
+  assert.match(JSON.stringify(setups[1].systemInstruction),/<user_spaces>/);
+});
+
+test('rejected task-only and search-only setups reach plain Live; a no-tools request never loads Space context', async t => {
   const setups=[];
   t.mock.method(globalThis,'fetch',async (_url,init)=>{
     setups.push(JSON.parse(init.body).bidiGenerateContentSetup);
-    if(setups.length<=2)return Response.json({error:{code:400,status:'INVALID_ARGUMENT',message:'fixture'}},{status:400});
+    if(setups.at(-1).tools)return Response.json({error:{code:400,status:'INVALID_ARGUMENT',message:'fixture'}},{status:400});
     return Response.json({name:token});
   });
   const {handle,calls}=harness({mint:impl.mintGeminiLiveToken,results:{list_spaces:{data:spaces,error:null}}});
   const response=await (await handle(request())).json();
   assert.equal(response.spaceTasksEnabled,false);
   assert.equal(response.searchEnabled,false);
-  assert.equal(setups.length,3);
+  assert.equal(setups.length,4);
   assert.deepEqual(setups[0].tools.map(tool=>tool.googleSearch?'google':tool.functionDeclarations[0].name),['google','manage_space_task']);
-  assert.deepEqual(setups[1].tools,[{googleSearch:{}}]);
-  assert.equal(setups[2].tools,undefined);
-  for (const setup of setups.slice(1)) assert.doesNotMatch(JSON.stringify(setup.systemInstruction),/manage_space_task|<user_spaces>/);
+  assert.deepEqual(setups[1].tools.flatMap(tool=>tool.functionDeclarations.map(tool=>tool.name)),['manage_space_task']);
+  assert.deepEqual(setups[2].tools,[{googleSearch:{}}]);
+  assert.equal(setups[3].tools,undefined);
+  for (const setup of setups.slice(2)) assert.doesNotMatch(JSON.stringify(setup.systemInstruction),/manage_space_task|<user_spaces>|older.*permission/i);
   calls.length=0;
   const plain=await (await handle(request({...time,withoutTools:true}))).json();
   assert.equal(plain.spaceTasksEnabled,false);

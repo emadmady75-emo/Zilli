@@ -1,6 +1,6 @@
 import { createVad, MAX_AUDIO_BYTES, MAX_RECORDING_MS, recorderMime, rms } from './client.ts';
 import { createCallAudioOutput, PRIVATE_VOLUME } from './call-audio.ts';
-import { isPrivateSpeech, requestCallSummary, requestLiveToken, requestLiveTurn, requestTranscription, requestVoiceAudio, requestVoiceFillers, requestVoiceReply, spokenText, VoiceClientError, type LiveCredential, type VoiceIssue, type VoiceProvider } from './client-api.ts';
+import { isPrivateSpeech, requestCallSummary, requestLiveToken, requestLiveTurn, requestTranscription, requestVoiceAudio, requestVoiceFillers, requestVoiceReply, spokenText, VoiceClientError, type LiveCredential, type LiveTokenMode, type VoiceIssue, type VoiceProvider } from './client-api.ts';
 import type { Source } from '../ai/live-search.ts';
 import type { Message } from '../supabase/types.ts';
 
@@ -25,6 +25,7 @@ type LiveOptions=LiveCredential & {
   context:AudioContext;stream:MediaStream;analyser:AnalyserNode;output:AudioNode;
   onInput:(text:string)=>void;onOutput:(text:string)=>void;onSpeaking:(active:boolean)=>void;
   onTurn:(userText:string,assistantText:string)=>void;onFailure:()=>void;
+  onSpaceTaskChange?: (spaceId:string)=>void;
 };
 type LiveEngine={start():Promise<void>;setMic(active:boolean):void;finishInput():void;interrupt():void;close():void};
 
@@ -36,6 +37,7 @@ type Options = {
   onLevel: (level: number) => void;
   onCaption: (caption: CallCaption) => void;
   onMessage: (message: Message) => void;
+  onSpaceTaskChange?: (spaceId:string)=>void;
   liveFactory?: (options:LiveOptions)=>LiveEngine|Promise<LiveEngine>;
 };
 type Clip = {
@@ -146,13 +148,14 @@ export class VoiceCallSession {
     }
   }
 
-  private async startLive(context:AudioContext,stream:MediaStream,withoutTools=false) {
-    let toolsEnabled=false;
+  private async startLive(context:AudioContext,stream:MediaStream,mode:LiveTokenMode='default') {
+    let retry:LiveTokenMode|undefined;
     try {
       this.syncMic();
-      const connection=await requestLiveToken(this.lifetime.signal,withoutTools);
+      const connection=await requestLiveToken(this.lifetime.signal,mode);
       if (!connection || this.closed) return;
-      toolsEnabled=connection.searchEnabled===true||connection.spaceTasksEnabled===true;
+      if (connection.searchEnabled && connection.spaceTasksEnabled) retry='withoutSearch';
+      else if (connection.searchEnabled || connection.spaceTasksEnabled) retry='withoutTools';
       // Never use playMeter here: its output goes to speakers, and Live also taps the microphone.
       const analyser=this.liveMeter=context.createAnalyser();
       analyser.fftSize=this.pcm.length;
@@ -168,6 +171,7 @@ export class VoiceCallSession {
         onOutput:text=>{if (active()) this.options.onCaption({role:'assistant',text});},
         onSpeaking:speaking=>{if (active()) this.update({phase:speaking?'speaking':'listening',recording:false});},
         onTurn:(userText,assistantText)=>{if (active()) this.saveLiveTurn(userText,assistantText);},
+        onSpaceTaskChange:spaceId=>{if (active()) this.options.onSpaceTaskChange?.(spaceId);},
         onFailure:()=>{if (engine && this.live===engine && this.liveReady) this.fallbackLive();},
       };
       engine=factory?await factory(config):await this.createBrowserLive(config);
@@ -183,7 +187,7 @@ export class VoiceCallSession {
       this.live=undefined;
       this.liveMeter?.disconnect();
       this.liveMeter=undefined;
-      if (toolsEnabled && !withoutTools) await this.startLive(context,stream,true);
+      if (retry) await this.startLive(context,stream,retry);
     }
   }
 

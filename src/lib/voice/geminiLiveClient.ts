@@ -1,7 +1,7 @@
 import { createLiveCapture, createLivePlayback } from './gemini-live-audio.ts';
 import { createLivePcmResampler, decodeLivePcm, LIVE_INPUT_MIME, livePcmBase64 } from './gemini-live-pcm.ts';
 import { isPrivateSpeech } from './client-api.ts';
-import { authorizesLiveSpaceTask, liveSpaceTaskResult, parseLiveSpaceTask, SPACE_TASK_TOOL, TASK_NOT_AUTHORIZED, TASK_OUTCOME_UNKNOWN } from './live-space-task.ts';
+import { authorizeLiveSpaceTask, liveSpaceTaskResult, parseLiveSpaceTask, SPACE_TASK_TOOL, TASK_NOT_AUTHORIZED, TASK_OUTCOME_UNKNOWN, type TaskResult } from './live-space-task.ts';
 
 const ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 const SETUP_TIMEOUT_MS = 5_000;
@@ -13,6 +13,7 @@ const MAX_SEARCH_RESPONSE_BYTES = 32 * 1024;
 const TASK_TRANSCRIPT_TIMEOUT_MS = 800;
 const TASK_REQUEST_TIMEOUT_MS = 6_000;
 const MAX_TASK_RESPONSE_BYTES = 12 * 1024;
+const MAX_TASK_LIST_RESPONSE_BYTES = 20 * 1024; // Ten titles up to 400 Unicode code points, plus the receipt envelope.
 const MAX_PENDING_SEARCHES = 2;
 const MAX_TOOLS_PER_FRAME = 8;
 const RECENT_TOOL_IDS = 64;
@@ -72,12 +73,13 @@ async function fetchWebSearch(query: string, signal: AbortSignal) {
 
 type SpaceTaskArgs = NonNullable<ReturnType<typeof parseLiveSpaceTask>>;
 async function fetchSpaceTask(args: SpaceTaskArgs, signal: AbortSignal) {
+  const write = args.action !== 'list_tasks';
   const response = await fetch('/api/spaces/live-action', {
     method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+    headers: { 'Content-Type': 'application/json', ...(write ? { 'Idempotency-Key': crypto.randomUUID() } : {}) },
     body: JSON.stringify(args),
   });
-  return liveSpaceTaskResult(await readToolResponse(response, signal, MAX_TASK_RESPONSE_BYTES), response.ok, args.action);
+  return liveSpaceTaskResult(await readToolResponse(response, signal, write ? MAX_TASK_RESPONSE_BYTES : MAX_TASK_LIST_RESPONSE_BYTES), response.ok, args.action);
 }
 
 export type GeminiLiveClientOptions = {
@@ -95,11 +97,12 @@ export type GeminiLiveClientOptions = {
   onOutput: (nextFull: string) => void;
   onSpeaking: (speaking: boolean) => void;
   onTurn: (userText: string, assistantText: string) => void;
+  onSpaceTaskChange?: (spaceId: string) => void;
   onFailure: () => void;
 };
 
 type ServerContent = {
-  inputTranscription?: { text?: unknown; finished?: boolean };
+  inputTranscription?: { text?: unknown; languageCode?: string; startOffset?: string; endOffset?: string; finished?: boolean };
   interimInputTranscription?: { text?: unknown };
   outputTranscription?: { text?: unknown };
   modelTurn?: { parts?: { inlineData?: { mimeType?: unknown; data?: unknown } }[] };
@@ -147,6 +150,7 @@ export class GeminiLiveClient {
   private readonly pendingTurns = new Set<Turn>();
   private readonly pendingSearches = new Map<string, PendingSearch>();
   private pendingTask?: PendingTask;
+  private lateTaskInput = false;
   private readonly recentToolIds = new Set<string>();
   private awaitingInput?: { turn: Turn; timer: ReturnType<typeof setTimeout> };
 
@@ -321,21 +325,26 @@ export class GeminiLiveClient {
   private advanceTask() {
     const task = this.pendingTask;
     if (!task || task.abort || !task.turn.taskInputFinished) return;
-    if (task.turn !== this.turn || task.turn.dropped || task.turn.responding || !authorizesLiveSpaceTask(task.turn.taskInput, task.args)) {
+    const authorized = task.turn === this.turn && !task.turn.dropped && !task.turn.responding
+      ? authorizeLiveSpaceTask(task.turn.taskInput, task.args) : null;
+    if (!authorized) {
       this.finishTask(task, TASK_NOT_AUTHORIZED);
       return;
     }
     clearTimeout(task.timer);
     task.abort = new AbortController();
     task.timer = setTimeout(() => this.finishTask(task, TASK_OUTCOME_UNKNOWN), TASK_REQUEST_TIMEOUT_MS);
-    void fetchSpaceTask(task.args, task.abort.signal).then(
+    void fetchSpaceTask(authorized, task.abort.signal).then(
       response => this.finishTask(task, response), () => this.finishTask(task, TASK_OUTCOME_UNKNOWN),
     );
   }
 
-  private finishTask(task: PendingTask, response: object) {
+  private finishTask(task: PendingTask, response: TaskResult) {
     if (this.pendingTask !== task) return;
     this.cancelTask();
+    if ('status' in response && (response.status === 'created' || response.status === 'completed')) {
+      try { this.options.onSpaceTaskChange?.(response.space.id); } catch { /* UI callbacks cannot suppress the receipt. */ }
+    }
     this.sendToolResponse(task.id, SPACE_TASK_TOOL, response);
   }
 
@@ -367,18 +376,24 @@ export class GeminiLiveClient {
   private receiveContent(content: ServerContent) {
     const turn = this.turn;
     if (content.interrupted) this.flushInterrupted(true);
-    const input = content.inputTranscription?.text;
+    const transcript = content.inputTranscription;
+    const input = transcript?.text;
     const interim = content.interimInputTranscription?.text;
     if (typeof interim === 'string' && interim) {
       this.expireLateInput(); // A new utterance is visibly underway.
-      if (turn.taskInputFinished) this.blockTask(); // Never authorize from the previous utterance during barge-in.
+      if (turn.taskInputFinished || this.pendingTask) this.blockTask(); // Never authorize across a possible barge-in.
       if (typeof input !== 'string' || !input) {
         this.options.onInput(interim.startsWith(turn.input) ? interim : turn.input + interim);
       }
     }
+    const finalInput = (typeof input === 'string' && !!input.trim() && transcript?.finished !== false) || transcript?.finished === true;
+    const recipient = this.awaitingInput?.turn ?? turn;
+    if ((this.lateTaskInput || recipient !== turn) && (typeof input === 'string' && !!input || finalInput)) {
+      if (finalInput) { this.lateTaskInput = false; turn.taskInputFinished = true; }
+      this.blockTask(); // Timing/offsets do not identify the utterance; never borrow a late transcript for a new tool.
+    }
     if (typeof input === 'string' && input) {
       // Transcription is an independent stream and can trail turnComplete.
-      const recipient = this.awaitingInput?.turn ?? turn;
       recipient.input += input;
       if (recipient === turn && turn.micSent && !turn.dropped && !turn.taskInputFinished) {
         if (turn.taskInput.length + input.length <= 1600) turn.taskInput += input;
@@ -392,7 +407,9 @@ export class GeminiLiveClient {
         this.emitTurn(recipient);
       }
     }
-    if (content.inputTranscription?.finished === true && turn.taskInput && !turn.dropped && !this.awaitingInput) turn.taskInputFinished = true;
+    // The documented WebSocket uses a separate interim channel, not a `finished` flag.
+    // Final-channel text is only evidence; advanceTask still needs this turn's actual tool call.
+    if (finalInput && recipient === turn) turn.taskInputFinished = true;
     if (this.state !== 'ready') return;
     if (!turn.dropped) {
       const output = content.outputTranscription?.text;
@@ -413,6 +430,7 @@ export class GeminiLiveClient {
       }
     }
     if (!content.turnComplete || this.state !== 'ready' || (!turn.dropped && content.interactionStatus === 'IN_PROGRESS')) return;
+    if (turn.micSent && !turn.taskInputFinished) this.lateTaskInput = true;
     this.cancelTask();
     this.turn = newTurn();
     if (turn.dropped) {

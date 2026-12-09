@@ -42,17 +42,22 @@ function sameOrigin(request:Request,canonicalOrigin?:string) {
 export function liveActionHandler(resolve:ResolveTaskSession,canonicalOrigin?:string) {
   const send=(status:'invalid'|'unavailable',httpStatus:number)=>Response.json({status},{status:httpStatus,headers});
   return async(request:Request)=>{
-    if(!sameOrigin(request,canonicalOrigin))return issue('unauthorized',403);
+    if(!sameOrigin(request,canonicalOrigin)){
+      console.warn('[zilli.live-task]',{stage:'origin',status:403});
+      return issue('unauthorized',403);
+    }
     try {
       const session=await resolve(request);
-      if(!session)return issue('unauthorized',401);
+      if(!session){console.warn('[zilli.live-task]',{stage:'session',status:401});return issue('unauthorized',401);}
       if(!json(request))return send('invalid',415);
       const input=parseSpaceActionInput(await payload(request));
-      if(!input)return send('invalid',400);
+      if(!input){console.warn('[zilli.live-task]',{stage:'payload',status:400});return send('invalid',400);}
       const result=await executeSpaceAction(session.db,session.uid,null,input,{idempotencyKey:request.headers.get('idempotency-key')??undefined});
       const status=result.status==='invalid'?400:result.status==='unavailable'?503:200;
+      if(result.status!=='created'&&result.status!=='completed'&&result.status!=='listed')
+        console.warn('[zilli.live-task]',{stage:'action',action:input.action,result:result.status});
       return Response.json(result,{status,headers});
-    } catch {return send('unavailable',503);}
+    } catch {console.warn('[zilli.live-task]',{stage:'handler',status:503});return send('unavailable',503);}
   };
 }
 
@@ -67,13 +72,6 @@ export function tasksHandlers(resolve:ResolveTaskSession,canonicalOrigin?:string
     } catch {return issue('storage_failed',503);}
   };
   return {
-    files:(request:Request,id:string)=>run(request,id,false,async({db,uid},spaceId)=>{
-      const {data,error}=await db.from('spaces').select('id').eq('id',spaceId).eq('user_id',uid).eq('is_archived',false).maybeSingle();
-      if(error)throw error;
-      // The deployed 019 exposes no scoped visual-memory projection. Do not
-      // substitute Main Room pins or report a successful empty board.
-      return data?issue('space_files_unavailable',503):issue('space_not_found',404);
-    }),
     list:(request:Request,id:string)=>run(request,id,false,async({db,uid},spaceId)=>{
       const board=await readSpaceTasks(db,uid,spaceId);
       return board?Response.json(board,{headers}):issue('space_not_found',404);

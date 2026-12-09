@@ -46,6 +46,6 @@ const api=visualPinHandlers(async()=>{
   };
 },request=>process.env.MARED_APP_URL||new URL(request.url).origin);
 
-export const POST=api.post;
-export const GET=api.get;
-export const DELETE=api.remove;
+export const POST=(request:Request)=>api.post(request);
+export const GET=(request:Request)=>api.get(request);
+export const DELETE=(request:Request)=>api.remove(request);

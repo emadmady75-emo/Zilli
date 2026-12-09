@@ -17,6 +17,8 @@ for (const name of ['begin_voice_chat','finish_voice_chat','prepare_voice_summar
 for (const name of ['list_messages','get_message_upload','list_visual_memories','browse_visual_memories']) readOnlyRpc.add(name);
 for (const name of ['list_spaces','list_scoped_messages','begin_scoped_chat','archive_space','delete_space']) allowedRpc.add(name);
 for (const name of ['list_spaces','list_scoped_messages']) readOnlyRpc.add(name);
+for (const name of ['list_space_visual_memories','prepare_space_visual_memory','commit_space_visual_memory','delete_space_visual_memory']) allowedRpc.add(name);
+readOnlyRpc.add('list_space_visual_memories');
 const serviceFns={
   '/rest/v1/rpc/commit_visual_memory':['commit_visual_memory',['p_user_id','p_revision','p_message_id','p_attachment_id','p_title','p_summary']],
   '/rest/v1/rpc/commit_voice_summary':['commit_voice_summary',['p_user_id','p_call_id','p_capture','p_card','p_next_step_ids']],
@@ -88,6 +90,8 @@ export async function fixture({ dataDir, jsonPath } = {}) {
     if(!notes) await db.exec(await readFile(new URL('../supabase/migrations/018_message_voice_notes.sql',import.meta.url),'utf8'));
     const {rows:[{ready:scopes}]}=await db.query("select to_regprocedure('public.begin_scoped_chat(uuid,text,text,uuid,uuid,boolean,jsonb,uuid)') is not null ready");
     if(!scopes) await db.exec(await readFile(new URL('../supabase/migrations/019_spaces_and_tasks.sql',import.meta.url),'utf8'));
+    const {rows:[{ready:spaceFiles}]}=await db.query("select to_regprocedure('public.commit_space_visual_memory(uuid,uuid,uuid,uuid,text,text)') is not null ready");
+    if(!spaceFiles) await db.exec(await readFile(new URL('../supabase/migrations/020_space_files_rpc.sql',import.meta.url),'utf8'));
     const upgraded=snapshot && await restoreSnapshot(db,snapshot);
     await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${uid}',false), set_config('request.jwt.claim.session_id','${sid}',false);`);
     if (jsonPath && (!snapshot || upgraded)) await writeSnapshot(db,jsonPath);
@@ -115,7 +119,7 @@ export async function fixture({ dataDir, jsonPath } = {}) {
     const u = new URL(req.url,'http://localhost');
     const path = u.pathname, method = req.method;
     if (calls.length < 1000) calls.push(`${method} ${path}`);
-    const result = (value,status=200) => {res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
+    const result = (value,status=200,headers={}) => {res.writeHead(status,{'content-type':'application/json',...headers});res.end(JSON.stringify(value));};
     try {
       const service=method==='POST'&&req.headers.apikey===serviceKey&&Object.hasOwn(serviceFns,path)?serviceFns[path]:null;
       if (req.headers.apikey !== apiKey && !service) return result({message:'Local API key required',code:'401'},401);
@@ -194,7 +198,7 @@ export async function fixture({ dataDir, jsonPath } = {}) {
           }else return result({message:'Unsupported Task filter'},400);
         }
         const where=predicates.length?` where ${predicates.join(' and ')}`:'';
-        let rows;
+        let rows, responseHeaders;
         if(method==='POST'){
           if(!keys.length||keys.some(key=>!taskInsertFields.has(key))||where)return result({message:'Unsupported Task insert'},400);
           rows=await values(`insert into public.space_tasks (${keys.join(',')}) values (${keys.map((_,i)=>`$${i+1}`).join(',')})${ignoreDuplicate?' on conflict(id) do nothing':''} returning ${select}`,params);
@@ -209,11 +213,14 @@ export async function fixture({ dataDir, jsonPath } = {}) {
           const sort=(order??'').split(',');
           if((order!==null&&sort.some(field=>!/^(status|created_at|id)\.(asc|desc)$/.test(field)))||!/^\d{1,8}$/.test(offset)||!/^\d{1,4}$/.test(limit))return result({message:'Unsupported Task pagination'},400);
           const orderBy=order?` order by ${sort.map(field=>field.replace('.',' ')).join(',')}`:'';
+          const exactCount=(req.headers.prefer??'').split(',').some(preference=>preference.trim()==='count=exact');
+          const total=exactCount?(await values(`select count(*)::int as count from public.space_tasks ${where}`,params))[0].count:null;
           rows=await values(`select ${select} from public.space_tasks ${where}${orderBy} offset $${params.push(Number(offset))} limit $${params.push(Math.min(Number(limit),1000))}`,params);
+          if(total!==null)responseHeaders={'content-range':`${rows.length?`${offset}-${Number(offset)+rows.length-1}`:'*'}/${total}`};
         }
         if(method!=='GET')await persist();
         if(single&&rows.length!==1)return result({message:'No row',details:`The result contains ${rows.length} rows`,code:'PGRST116'},406);
-        return result(single?rows[0]:rows,method==='POST'?201:200);
+        return result(single?rows[0]:rows,method==='POST'?201:200,responseHeaders);
       }
       if (method==='GET' && ['user_profiles','companion_settings','messages'].includes(table) && selection.test(select)) {
         const requestedLimit=u.searchParams.get('limit');
