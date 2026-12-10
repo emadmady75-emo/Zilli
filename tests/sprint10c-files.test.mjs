@@ -5,12 +5,18 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import { demoAccount, fixture } from './supabase-fixture.mjs';
+import { summarizeVisualMemory } from '../src/lib/memory/visual-summary.ts';
 
 const origin='https://zilli.test';
 const owner='20000000-0000-4000-8000-000000000001';
 const rival='20000000-0000-4000-8000-000000000002';
 const bytes=Uint8Array.of(137,80,78,71,13,10,26,10);
 const description={title:'Garden plans',summary:'Raised beds surround a patio.'};
+const pdf=Buffer.alloc(250*1024,32);
+pdf.write('%PDF-1.7\n% Synthetic fixture\n');
+pdf.write('\n%%EOF\n',pdf.length-7);
+const pdfAttachment={name:'خطة الحديقة.pdf',mimeType:'application/pdf',fileBytes:pdf};
+const pdfEnv={GEMINI_API_KEY:'synthetic'};
 const ok=({data,error})=>{assert.ifError(error);return data;};
 function call(api,method,spaceId,body,headers={}) {
   return api[method](new Request(`${origin}/api/spaces/${spaceId}/files`,{
@@ -31,10 +37,10 @@ async function seedSpace(f,userId=owner) {
   });
   return id;
 }
-async function seedAttachment(f,spaceId,userId=owner,{name='garden.png',mimeType='image/png',content='A drawing of the garden'}={}) {
+async function seedAttachment(f,spaceId,userId=owner,{name='garden.png',mimeType='image/png',content='A drawing of the garden',fileBytes=bytes}={}) {
   const messageId=randomUUID(), id=randomUUID();
   const storagePath=`${userId}/${id}.${name.split('.').at(-1)}`;
-  const attachment={id,name,mimeType,size:bytes.length,storagePath,url:`/api/uploads/${storagePath}`};
+  const attachment={id,name,mimeType,size:fileBytes.length,storagePath,url:`/api/uploads/${storagePath}`};
   await f.db.transaction(async tx=>{
     await tx.exec('set local role none');
     await tx.query("insert into public.messages(id,user_id,space_id,role,content,attachments) values($1,$2,$3,'user',$4,$5::jsonb)",
@@ -42,8 +48,8 @@ async function seedAttachment(f,spaceId,userId=owner,{name='garden.png',mimeType
   });
   return {messageId,attachment,body:{messageId,attachmentId:id}};
 }
-async function onboard(db) {
-  ok(await db.rpc('complete_onboarding',{p_nickname:'Test user',p_name:'Zilli',p_gender:'female',p_avatar:'nour_echo',p_aura:'#10B981',p_user_gender:'male',p_language:'en',p_theme:'dark',p_pin:null}));
+async function onboard(db,language='en') {
+  ok(await db.rpc('complete_onboarding',{p_nickname:'Test user',p_name:'Zilli',p_gender:'female',p_avatar:'nour_echo',p_aura:'#10B981',p_user_gender:'male',p_language:language,p_theme:'dark',p_pin:null}));
 }
 async function adapter(db,calls,overrides={}) {
   const { spaceVisualPinHandlers,spaceVisualConnection }=await import('../src/app/api/memory/pin/space-adapter.ts');
@@ -99,40 +105,52 @@ test('scoped files are authenticated, projected, idempotent, removable, and neve
   assert.equal((await call(api,'DELETE',room,{id:(await repin.json()).pin.id})).status,404);
 });
 
-test('the authenticated commit rejects an archive during summarization and writes no file',async t=>{
+test('the authenticated commit rejects a PDF fallback when its Space was archived during summarization',async t=>{
   const f=await fixture();t.after(()=>f.close());
   const db=await connect(f);await onboard(db);
-  const room=await seedSpace(f), project=await seedAttachment(f,room);
-  const api=await adapter(db,{reads:[],summaries:[]},{summarize:async()=>{
-    ok(await db.rpc('archive_space',{p_space_id:room}));
-    return description;
-  }});
+  const room=await seedSpace(f), project=await seedAttachment(f,room,owner,pdfAttachment);
+  let attempts=0;
+  const api=await adapter(db,{reads:[],summaries:[]},{readAttachment:async()=>pdf,summarize:(input,signal)=>summarizeVisualMemory(input,pdfEnv,signal,async()=>{
+    if(++attempts===2)ok(await db.rpc('archive_space',{p_space_id:room}));
+    return new Response('',{status:429});
+  })});
   const changed=await call(api,'POST',room,project.body);
   assert.equal(changed.status,409);
   assert.deepEqual(await changed.json(),{code:'stale'});
+  assert.equal(attempts,2);
   await f.db.transaction(async tx=>{
     await tx.exec('set local role none');
     assert.equal((await tx.query('select id from mared_private.visual_memories where message_id=$1',[project.messageId])).rows.length,0);
   });
 });
 
-test('local JSON automatically loads 020 and restores scoped and legacy Main visual pins',async t=>{
+test('local JSON restores an Arabic PDF fallback in its Space and preserves legacy Main visual pins',async t=>{
   assert.ok(process.env.TMPDIR||process.env.LOCALAPPDATA,'A Hermes scratch path is required');
   const dir=await mkdtemp(join(process.env.TMPDIR||join(process.env.LOCALAPPDATA,'hermes','cache','scratch'),'zilli-10c-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const jsonPath=join(dir,'local-db.json');
   let f=await fixture({jsonPath});
   try {
-    let db=await connect(f);await onboard(db);
-    const room=await seedSpace(f), project=await seedAttachment(f,room), main=await seedAttachment(f,null);
+    let db=await connect(f);await onboard(db,'ar');
+    const room=await seedSpace(f), main=await seedAttachment(f,null);
+    const project=await seedAttachment(f,room,owner,pdfAttachment);
+
     const {revision}=ok(await db.rpc('prepare_visual_memory',{p_message_id:main.messageId,p_attachment_id:main.attachment.id}));
     const service=createClient(f.url,f.serviceKey,{auth:{persistSession:false,autoRefreshToken:false}});
     assert.equal(ok(await service.rpc('commit_visual_memory',{p_user_id:owner,p_revision:revision,p_message_id:main.messageId,p_attachment_id:main.attachment.id,
       p_title:'Main garden',p_summary:'A path curves beneath a tree.'})).status,'saved');
-    let api=await adapter(db,{reads:[],summaries:[]});
+    let attempts=0;
+    let api=await adapter(db,{reads:[],summaries:[]},{readAttachment:async()=>pdf,summarize:(input,signal)=>summarizeVisualMemory(input,pdfEnv,signal,async()=>{
+      attempts++;
+      return new Response('',{status:429});
+    })});
     const saved=await call(api,'POST',room,project.body);
     assert.equal(saved.status,200);
     const {pin}=await saved.json();
+    assert.equal(pin.title,project.attachment.name);
+    assert.equal(pin.summary,'ملف PDF مثبّت بالاسم فقط؛ لم يُحلَّل محتواه.');
+    assert.equal(pin.kind,'pdf');
+    assert.equal(attempts,2);
     const snapshot=JSON.parse(await readFile(jsonPath,'utf8'));
     const rows=snapshot.tables['mared_private.visual_memories'];
     assert.equal(rows.find(row=>row.id===pin.id).space_id,room);

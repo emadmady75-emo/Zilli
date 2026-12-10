@@ -22,11 +22,12 @@ test('POST /api/chat isolates the current query and returns Serper source pills 
         async limit(){return {data:[msg,...persisted.slice().reverse().map((a,i)=>({id:`prior-${i}`,role:'assistant',content:a.p_content,search_sources:a.p_search_sources})),quote,{id:'past-fixture',content:'my address: private history fixture',role:'user'}]};},
       };
     },
-    async rpc(name,args){
+    rpc(name,args){
       if(name==='begin_chat_reply') return {data:{status:'ok',message:msg}};
       if(name==='get_hot_memory') return {data:{revision:'offline-revision',bio_summary:'private memory fixture'}};
       if(name==='finish_chat_note') {persisted.push(args);return {data:{id:'reply-fixture',content:args.p_content,search_sources:args.p_search_sources}};}
       if(name==='list_visual_memories') return {data:[]};
+      if(name==='list_spaces') return {data:[],abortSignal(){return this;}};
       if(name==='finish_chat') return {data:{id:'text-reply',content:args.p_content}};
       assert.fail(`unexpected RPC ${name}`);
     },

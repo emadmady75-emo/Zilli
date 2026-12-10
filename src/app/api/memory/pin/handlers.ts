@@ -28,6 +28,17 @@ const unavailable=()=>issue('unavailable',503);
 const exact=(value:Record<string,unknown>,...keys:string[])=>Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 const rpcIssue=(error:NonNullable<Result['error']>)=>error.code==='28000'||error.code==='42501'?issue('unauthorized',403):unavailable();
 
+async function untilAbort<T>(signal:AbortSignal,work:()=>Promise<T>):Promise<T> {
+  signal.throwIfAborted();
+  let cancel!:()=>void;
+  const aborted=new Promise<never>((_resolve,reject)=>{
+    cancel=()=>reject(signal.reason);
+    signal.addEventListener('abort',cancel,{once:true});
+  });
+  try {return await Promise.race([aborted,work()]);}
+  finally {signal.removeEventListener('abort',cancel);}
+}
+
 async function readBody(request:Request):Promise<unknown> {
   if (request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()!=='application/json') return issue('invalid',415);
   try {
@@ -62,26 +73,33 @@ export function visualPinHandlers<Scope extends []|[spaceId:string]=[]>(
   connect:(request:Request,...scope:Scope)=>Promise<VisualPinConnection|null>,expectedOrigin:(request:Request)=>string,
   scoped=false,
 ) {
-  function guarded(handle:(request:Request,db:VisualPinConnection,owner:string)=>Promise<Response>,read=false) {
+  function guarded(handle:(request:Request,db:VisualPinConnection,owner:string,signal:AbortSignal)=>Promise<Response>,read=false,deadlineMs?:number) {
     return async (request:Request,...scope:Scope)=>{
       try {
         const origin=request.headers.get('origin'),site=request.headers.get('sec-fetch-site');
         if ((site&&site!=='same-origin')||!(origin===expectedOrigin(request)||(read&&origin===null&&(scoped||site==='same-origin')))) return issue('unauthorized',403);
         if (scoped&&!visualUuid(scope[0])) return issue('missing',404);
-        const db=await connect(request,...scope);
-        const owner=await db?.owner();
-        if (!db||!visualUuid(owner)) return issue('unauthorized',401);
-        return await handle(request,db,owner);
+        const signal=deadlineMs?AbortSignal.any([request.signal,AbortSignal.timeout(deadlineMs)]):request.signal;
+        const run=async()=>{
+          const db=await connect(request,...scope);
+          const owner=await db?.owner();
+          if (!db||!visualUuid(owner)) return issue('unauthorized',401);
+          signal.throwIfAborted();
+          return await handle(request,db,owner,signal);
+        };
+        return await (deadlineMs?untilAbort(signal,run):run());
       } catch {return unavailable();}
     };
   }
   return {
-    post:guarded(async (request,db,owner)=>{
+    post:guarded(async (request,db,owner,signal)=>{
       const body=await readBody(request);
       if (body instanceof Response) return body;
       if (!visualObject(body)||!exact(body,'messageId','attachmentId')||!visualUuid(body.messageId)||!visualUuid(body.attachmentId)) return issue('invalid',400);
       const {messageId,attachmentId}=body;
+      signal.throwIfAborted();
       const {data,error}=await db.prepare(messageId,attachmentId);
+      signal.throwIfAborted();
       if (error) return rpcIssue(error);
       if (!visualObject(data)) return unavailable();
       function saved(payload:unknown) {
@@ -98,7 +116,6 @@ export function visualPinHandlers<Scope extends []|[spaceId:string]=[]>(
       for (const item of data.context) {
         if (visualObject(item)&&item.source===true&&typeof item.text==='string'&&unsafeVisualText(item.text)) return issue('unsafe_source',422);
       }
-      const signal=AbortSignal.any([request.signal,AbortSignal.timeout(24_000)]);
       const write=db.writer();
       if (!write||signal.aborted) return unavailable();
       let bytes:Uint8Array;
@@ -107,7 +124,7 @@ export function visualPinHandlers<Scope extends []|[spaceId:string]=[]>(
         return visualObject(error)&&error.code==='attachment_not_found'?issue('missing',404):unavailable();
       }
       if (bytes.byteLength!==attachment.size||signal.aborted) return unavailable();
-      const generated=await db.summarize({bytes,mimeType:attachment.mimeType,language:data.language,context:safeVisualContext(data.context)},signal);
+      const generated=await db.summarize({bytes,mimeType:attachment.mimeType,name:attachment.name,language:data.language,context:safeVisualContext(data.context)},signal);
       const summary=projectVisualSummary(generated);
       if (!summary||signal.aborted) return issue('summary_unavailable',503);
       const result=await write(owner,data.revision,messageId,attachmentId,summary);
@@ -117,7 +134,7 @@ export function visualPinHandlers<Scope extends []|[spaceId:string]=[]>(
       if (result.data.status==='limit') return issue('limit',409);
       if (scoped&&result.data.status==='missing') return issue('missing',404);
       return result.data.status==='saved'||result.data.status==='existing'?saved(result.data.pin):unavailable();
-    }),
+    },false,24_000),
     get:guarded(async (_request,db,owner)=>{
       if (scoped&&(!db.activeSpace||!await db.activeSpace(owner))) return issue('missing',404);
       if (db.browse) {

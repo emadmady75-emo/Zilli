@@ -37,6 +37,7 @@ const COPY = {
     speaker: 'Speaker', quiet: 'Private',
     iosQuietHint: 'Private lowers the volume. To change the output, use Control Center or Bluetooth.',
     voiceEngine: 'Voice engine',
+    liveTools: 'Live tools', noLiveToolCalls: 'No calls yet',
     you: 'You', sources: 'Sources', elapsed: 'Call duration', controls: 'Call controls',
   },
   ar: {
@@ -53,6 +54,7 @@ const COPY = {
     speaker: 'سبيكر', quiet: 'وضع خاص',
     iosQuietHint: 'الوضع الخاص بيوطّي الصوت. لتغيير مخرج الصوت استخدم مركز التحكم أو البلوتوث.',
     voiceEngine: 'مصدر الصوت',
+    liveTools: 'أدوات المكالمة', noLiveToolCalls: 'لسه مفيش طلبات',
     you: 'أنت', sources: 'المصادر', elapsed: 'مدة المكالمة', controls: 'أدوات المكالمة',
   },
 } as const;
@@ -255,6 +257,9 @@ export function VoiceCall({ language, name, gender, avatar, aura, reducedMotion 
                 <p dir="auto">{caption.text}</p>
               </> : <p>{copy.captionsEmpty}</p>}
               {state.provider === 'gemini_live' && <small className={styles.provider} title={copy.voiceEngine}><bdi>{PROVIDER_LABELS.gemini_live[language]}</bdi></small>}
+              {state.provider === 'gemini_live' && <small className="block truncate" data-live-tool-diagnostic>
+                {copy.liveTools}: {state.toolDiagnostic ? <bdi>{state.toolDiagnostic.action ?? state.toolDiagnostic.tool} · {state.toolDiagnostic.outcome}</bdi> : copy.noLiveToolCalls}
+              </small>}
             </div>
             {!!caption?.sources?.length && <ul aria-label={copy.sources}>
               {caption.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer"><bdi>{source.title}</bdi></a></li>)}

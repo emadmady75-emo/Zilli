@@ -193,6 +193,10 @@ export async function fixture({ dataDir, jsonPath } = {}) {
           if(['select','order','offset','limit','on_conflict'].includes(key))continue;
           if(['id','user_id','space_id'].includes(key)&&uuidFilter.test(filter)){
             predicates.push(`${key}=$${params.push(filter.slice(3))}::uuid`);
+          }else if(method==='GET'&&key==='space_id'&&filter.startsWith('in.(')&&filter.endsWith(')')){
+            const ids=filter.slice(4,-1).split(',');
+            if(!ids.length||ids.length>100||ids.some(id=>!uuidFilter.test(`eq.${id}`)))return result({message:'Unsupported Task scope'},400);
+            predicates.push(`space_id=any($${params.push(ids)}::uuid[])`);
           }else if((key==='status'&&['eq.todo','eq.done'].includes(filter))||(key==='title'&&filter.startsWith('eq.'))){
             predicates.push(`${key}=$${params.push(filter.slice(3))}`);
           }else return result({message:'Unsupported Task filter'},400);

@@ -54,7 +54,7 @@ export function liveActionHandler(resolve:ResolveTaskSession,canonicalOrigin?:st
       if(!input){console.warn('[zilli.live-task]',{stage:'payload',status:400});return send('invalid',400);}
       const result=await executeSpaceAction(session.db,session.uid,null,input,{idempotencyKey:request.headers.get('idempotency-key')??undefined});
       const status=result.status==='invalid'?400:result.status==='unavailable'?503:200;
-      if(result.status!=='created'&&result.status!=='completed'&&result.status!=='listed')
+      if(result.status!=='created'&&result.status!=='completed'&&result.status!=='listed'&&result.status!=='inspected')
         console.warn('[zilli.live-task]',{stage:'action',action:input.action,result:result.status});
       return Response.json(result,{status,headers});
     } catch {console.warn('[zilli.live-task]',{stage:'handler',status:503});return send('unavailable',503);}

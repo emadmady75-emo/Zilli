@@ -129,7 +129,9 @@ test('executive action resolves Arabic room names without guessing and protects 
   const done=await executeSpaceAction(db,owner,null,completion);
   assert.equal(done.status,'completed'); assert.equal(done.task.id,result.task.id); assert.equal(done.task.status,'done');
   assert.equal((await executeSpaceAction(db,owner,null,completion)).status,'task_not_found');
-  await executeSpaceAction(db,owner,named,{...create,title:'اتصال بالعيادة'});
+  // Older or manually entered duplicate rows remain possible even though the
+  // assistant now reuses a normalized open title when creating a task.
+  ok(await db.from('space_tasks').insert({user_id:owner,space_id:named,title:'اتصال بالعيادة'}));
   assert.equal((await executeSpaceAction(db,owner,named,{action:'complete_task',title:'اتصال بالعيادة'})).status,'task_ambiguous');
 });
 

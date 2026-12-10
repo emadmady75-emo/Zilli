@@ -1,6 +1,6 @@
 export type SpaceTarget={id:string;title:string};
 export type SpacePromptTask={id:string;title:string;due_date:string|null;status?:'todo'|'done'};
-export type SpaceActionInput={action:'create_task'|'complete_task';spaceName?:string;title:string;dueDate?:string};
+export type SpaceActionInput={action:'create_task';spaceName?:string;title:string;dueDate?:string}|{action:'complete_task';spaceName?:string;title:string;dueDate?:never};
 export type SpaceActionAnswer=Record<string,unknown>;
 
 const escapeData=(value:unknown)=>JSON.stringify(value).replace(/[<>&]/g,c=>`\\u${c.charCodeAt(0).toString(16).padStart(4,'0')}`);
@@ -41,7 +41,8 @@ export function parseSpaceActionCall(name:string,args:unknown):SpaceActionInput|
   const text=(value:unknown,max:number)=>typeof value==='string'&&!/[\p{Cc}\p{Cf}<>]/u.test(value)&&value.trim()&&[...value.trim()].length<=max?value.trim():null;
   const title=text(row[key],400),spaceName=text(row.space_name,80),dueDate=text(row.due_date,64);
   if(!title||(row.space_name!==undefined&&!spaceName)||(row.due_date!==undefined&&!dueDate))return null;
-  return {action:create?'create_task':'complete_task',title,...(spaceName?{spaceName}:{}),...(dueDate?{dueDate}:{})};
+  const target=spaceName?{spaceName}:{};
+  return create?{action:'create_task',title,...target,...(dueDate?{dueDate}:{})}:{action:'complete_task',title,...target};
 }
 
 export function authorizesSpaceAction(text:string,args:SpaceActionInput) {

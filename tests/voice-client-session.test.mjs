@@ -238,6 +238,29 @@ test('Space mutation receipts notify the call owner only from its currently acti
   assert.deepEqual(changed,['changed-space']);
 });
 
+test('Call Captions diagnostic state accepts only allowlisted events from the current Live engine', async t=>{
+  const fixture=browser(t,'both'), states=[];
+  let active;
+  const session=fixture.createSession(options(fixture,{onState:state=>states.push(state),liveFactory:config=>{
+    active=config;
+    return {start:async()=>{},setMic:()=>{},interrupt:()=>{},close:()=>{},finishInput:()=>{}};
+  }}));
+  await session.start();
+  active.onToolDiagnostic?.('web_search','ok');
+  assert.deepEqual(states.at(-1).toolDiagnostic,{tool:'web_search',outcome:'ok'});
+  const count=states.length;
+  active.onToolDiagnostic?.('inspect_space','raw private error');
+  active.onToolDiagnostic?.('raw token or tool name','ok');
+  assert.equal(states.length,count);
+  active.onToolDiagnostic?.('manage_space_task','task_not_authorized');
+  assert.deepEqual(states.at(-1).toolDiagnostic,{tool:'manage_space_task',outcome:'task_not_authorized'});
+  active.onFailure();
+  assert.equal(states.at(-1).toolDiagnostic,undefined);
+  const afterFallback=states.length;
+  active.onToolDiagnostic?.('inspect_space','inspected');
+  assert.equal(states.length,afterFallback);
+});
+
 test('a failed task-only setup gets a fresh all-tools-disabled token before classic fallback', async t=>{
   const fixture=browser(t,'task-only'), attempts=[];
   const session=fixture.createSession(options(fixture,{liveFactory:config=>{

@@ -3,6 +3,7 @@ import { createCallAudioOutput, PRIVATE_VOLUME } from './call-audio.ts';
 import { isPrivateSpeech, requestCallSummary, requestLiveToken, requestLiveTurn, requestTranscription, requestVoiceAudio, requestVoiceFillers, requestVoiceReply, spokenText, VoiceClientError, type LiveCredential, type LiveTokenMode, type VoiceIssue, type VoiceProvider } from './client-api.ts';
 import type { Source } from '../ai/live-search.ts';
 import type { Message } from '../supabase/types.ts';
+import { parseLiveToolDiagnostic, type LiveToolDiagnostic } from './live-space-task.ts';
 
 export type CallMode = 'auto' | 'manual';
 export type CallState = {
@@ -15,6 +16,7 @@ export type CallState = {
   needsPlaybackTap?: boolean;
   needsAudioResume?: boolean;
   provider?: VoiceProvider;
+  toolDiagnostic?: LiveToolDiagnostic;
   startedAt: number | null;
   issue?: VoiceIssue;
 };
@@ -26,6 +28,7 @@ type LiveOptions=LiveCredential & {
   onInput:(text:string)=>void;onOutput:(text:string)=>void;onSpeaking:(active:boolean)=>void;
   onTurn:(userText:string,assistantText:string)=>void;onFailure:()=>void;
   onSpaceTaskChange?: (spaceId:string)=>void;
+  onToolDiagnostic?: (tool:LiveToolDiagnostic['tool'],outcome:LiveToolDiagnostic['outcome'],action?:LiveToolDiagnostic['action'])=>void;
 };
 type LiveEngine={start():Promise<void>;setMic(active:boolean):void;finishInput():void;interrupt():void;close():void};
 
@@ -172,6 +175,11 @@ export class VoiceCallSession {
         onSpeaking:speaking=>{if (active()) this.update({phase:speaking?'speaking':'listening',recording:false});},
         onTurn:(userText,assistantText)=>{if (active()) this.saveLiveTurn(userText,assistantText);},
         onSpaceTaskChange:spaceId=>{if (active()) this.options.onSpaceTaskChange?.(spaceId);},
+        onToolDiagnostic:(tool,outcome,action)=>{
+          if (!active()) return;
+          const diagnostic=parseLiveToolDiagnostic(tool,outcome,action);
+          if (diagnostic) this.update({toolDiagnostic:diagnostic});
+        },
         onFailure:()=>{if (engine && this.live===engine && this.liveReady) this.fallbackLive();},
       };
       engine=factory?await factory(config):await this.createBrowserLive(config);
@@ -203,7 +211,7 @@ export class VoiceCallSession {
     native?.close();
     this.liveMeter?.disconnect();
     this.liveMeter=undefined;
-    this.listen({provider:undefined,startedAt:this.state.startedAt??performance.now()});
+    this.listen({provider:undefined,toolDiagnostic:undefined,startedAt:this.state.startedAt??performance.now()});
   }
 
   private saveLiveTurn(userText:string,assistantText:string) {

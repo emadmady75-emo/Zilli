@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Pin } from 'lucide-react';
 import { visualMime, type VisualMemoryCard } from '@/lib/memory/visual';
 import type { Attachment } from '@/lib/attachments/types';
@@ -7,6 +7,7 @@ import { MessageAttachments } from './chat-attachments';
 
 type Language='ar'|'en';
 type MemoryScope='main'|{spaceId:string}|null;
+type MemoryError='failed'|'unsafe'|'limit';
 const copy={
   ar:{heading:'ذاكرة البصريات',empty:'لما تثبّت صورة أو PDF، ملخّصه هيظهر هنا.',pin:'ثبّت في الذاكرة',pinned:'مثبّت',busy:'لحظة…',remove:'فك التثبيت',failed:'ما قدرناش نحدّث الذاكرة البصرية. جرّب تاني.',retry:'جرّب تاني',limit:'الذاكرة البصرية فيها ١٠٠ عنصر. فك تثبيت عنصر الأول.',unsafe:'ما قدرناش نعمل ملخّص آمن للملف ده.',notice:'التثبيت يرسل الملف لـ Gemini ويحتفظ بملخّص للرجوع إليه، مش بكل تفاصيله.'},
   en:{heading:'Visual Memories',empty:'Pin an image or PDF to see its summary here.',pin:'Pin to Memory',pinned:'Pinned',busy:'Working…',remove:'Unpin',failed:'Couldn’t update visual memory. Try again.',retry:'Retry',limit:'Visual memory holds up to 100 items. Unpin one first.',unsafe:'A safe summary wasn’t available for this file.',notice:'Pinning sends the file to Gemini and saves a summary for later, not every detail.'},
@@ -23,9 +24,10 @@ export function useVisualMemories(scope:MemoryScope='main') {
   const endpoint=scope===null?null:scope==='main'?'/api/memory/pin':`/api/spaces/${scope.spaceId}/files`;
   const [pins,setPins]=useState<VisualMemoryCard[]>([]);
   const [busy,setBusy]=useState<string>();
-  const [error,setError]=useState<'failed'|'unsafe'|'limit'>();
+  const [error,setError]=useState<MemoryError>();
   const [loaded,setLoaded]=useState(false);
   const operation=useRef<{controller?:AbortController}|null>(null);
+  const viewVersion=useRef(0);
   const cancel=useCallback(()=>{
     const current=operation.current;
     operation.current=null;
@@ -45,10 +47,26 @@ export function useVisualMemories(scope:MemoryScope='main') {
     } catch {if(operation.current===read)setError('failed');}
     finally {if(operation.current===read)operation.current=null;}
   },[endpoint,scoped]);
-  useEffect(()=>{void refresh();return cancel;},[refresh,cancel]);
+  useLayoutEffect(()=>{
+    setPins([]);setBusy(undefined);setError(undefined);setLoaded(false);
+    return cancel;
+  },[endpoint,cancel]);
+  useEffect(()=>{void refresh();},[refresh]);
+  // Keep a same-Space save alive across tabs, but do not surface an error in a tab that didn't initiate it.
+  const changeView=useCallback(()=>{
+    viewVersion.current++;
+    setError(undefined);
+    if(!loaded&&!operation.current?.controller){
+      cancel();
+      void refresh();
+    }
+  },[loaded,refresh,cancel]);
   const mutate=useCallback(async(input:{messageId:string;file:Attachment}|{pin:VisualMemoryCard})=>{
     if(!endpoint||operation.current)return;
     const controller=new AbortController(), mutation={controller};operation.current=mutation;
+    const version=viewVersion.current;
+    const current=()=>operation.current===mutation&&!controller.signal.aborted;
+    const showError=(code:MemoryError)=>{if(current()&&viewVersion.current===version)setError(code);};
     const file='file' in input?input.file:null;
     setBusy('pin' in input?input.pin.attachment_id:input.file.id);setError(undefined);
     try {
@@ -57,21 +75,23 @@ export function useVisualMemories(scope:MemoryScope='main') {
         const r=await fetch(scoped?endpoint:`${endpoint}/${id}`,{method:'DELETE',signal:controller.signal,
           ...(scoped?{headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}:{})});
         if(!r.ok&&r.status!==404)throw Error();
-        if(!controller.signal.aborted)setPins(list=>list.filter(pin=>pin.id!==id));
+        if(!current())return;
+        setPins(list=>list.filter(pin=>pin.id!==id));
       }else{
         const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messageId:input.messageId,attachmentId:input.file.id}),signal:controller.signal});
         const data=await r.json().catch(()=>null);
-        if(controller.signal.aborted)return;
-        if(!r.ok) {setError(data?.code==='limit'?'limit':data?.code==='unsafe_source'||data?.code==='summary_unavailable'?'unsafe':'failed');return;}
+        if(!current())return;
+        if(!r.ok) {showError(data?.code==='limit'?'limit':data?.code==='unsafe_source'||data?.code==='summary_unavailable'?'unsafe':'failed');return;}
         const saved=data?.pin as VisualMemoryCard|undefined;
         if(!saved||saved.message_id!==input.messageId||saved.attachment_id!==input.file.id||!file)throw Error();
         setPins(list=>[{...saved,attachment:file},...list.filter(pin=>pin.id!==saved.id)]);
       }
-    }catch{if(!controller.signal.aborted)setError('failed');}
+      setError(undefined);
+    }catch{showError('failed');}
     finally{if(operation.current===mutation){operation.current=null;setBusy(undefined);}}
   },[endpoint,scoped]);
   const clear=useCallback(()=>{cancel();setPins([]);setBusy(undefined);setError(undefined);},[cancel]);
-  return {pins,busy,error,loaded,refresh,mutate,clear,scoped};
+  return {pins,busy,error,loaded,refresh,mutate,clear,changeView,scoped};
 }
 export type VisualMemories=ReturnType<typeof useVisualMemories>;
 

@@ -125,8 +125,187 @@ const taskReceipt = {status:'created',space:{id:'fixture-space',title:'العي�
 const taskReply = (id,response)=>({toolResponse:{functionResponses:[{id,name:'manage_space_task',response}]}});
 const beginSpeech = env => { env.client.setMic(true); env.capture(); };
 
+test('Live diagnostics emit only allowlisted tool outcomes, never call IDs, queries, titles or raw errors', async t => {
+  const diagnostics=[];
+  t.mock.method(globalThis,'fetch',async(path)=>path==='/api/search/live'
+    ? Response.json({answer:'private mock response',items:[]})
+    : Response.json({status:'space_ambiguous',spaces:[{title:'private mocked workspace'}],diagnostic:'private upstream error'},{status:409}));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true,onToolDiagnostic:(...event)=>diagnostics.push(event)});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'Search for weather in Cairo.'}});
+  callTools(env.socket,webSearch('private-search-id','weather in Cairo'),{id:'unknown',name:'unknown_tool',args:{query:'private value'}});
+  await advance();
+  env.content({turnComplete:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'Tell me about project Clinics.'}});
+  callTools(env.socket,{id:'private-task-id',name:'inspect_space',args:{spaceName:'Clinics'}});
+  await advance();
+  env.content({turnComplete:true});
+  callTools(env.socket,taskTool('private-not-authorized'));
+  assert.deepEqual(diagnostics,[['web_search','pending'],['web_search','ok'],
+    ['inspect_space','pending','inspect_space'],['inspect_space','space_ambiguous','inspect_space'],['manage_space_task','task_not_authorized','create_task']]);
+});
+
+test('10C regression: asking for open work without a project lists grouped projects, not a model-selected project', async t => {
+  const listed={status:'listed',groups:[{space:{id:'fixture-space',title:'مشاريع 6 أكتوبر'},tasks:[{title:'مراجعة العرض',due_date:'بكرة'}],todoCount:2}],todoCount:2};
+  const read=t.mock.method(globalThis,'fetch',async()=>Response.json({...listed,internal:'do not relay',groups:[{
+    ...listed.groups[0],tasks:[{...listed.groups[0].tasks[0],id:'fixture-task-id'}],
+  }]}));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'إيه المهام اللي عليا؟'}});
+  callTools(env.socket,{id:'my-tasks',name:'manage_space_task',args:{action:'list_tasks',spaceName:'مشاريع القاهرة',spaceId:'22b78b00-962f-442e-9a82-ebda34c82b3a'}});
+  await advance();
+  assert.equal(read.mock.callCount(),1);
+  const [url,init]=read.mock.calls[0].arguments;
+  assert.equal(url,'/api/spaces/live-action');
+  assert.equal(new Headers(init.headers).has('idempotency-key'),false);
+  assert.deepEqual(JSON.parse(init.body),{action:'list_tasks'});
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('my-tasks',listed));
+});
+
+test('10C regression: a named checklist with a stored natural due date still returns its complete receipt', async t => {
+  const listed={status:'listed',space:{id:'fixture-space',title:'مشاريع 6 أكتوبر'},tasks:[{title:'مراجعة العرض',due_date:'بكرة'}],todoCount:1};
+  const read=t.mock.method(globalThis,'fetch',async()=>Response.json(listed));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'إيه مهام مشاريع ٦ أكتوبر؟'}});
+  callTools(env.socket,{id:'natural-date',name:'manage_space_task',args:{action:'list_tasks',spaceName:'6 أكتوبر'}});
+  await advance();
+  assert.equal(read.mock.callCount(),1);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('natural-date',listed));
+});
+
+test('10C regression: a spoken project brief accepts both inspect tool names and aliased arguments', async t => {
+  const inspected={status:'inspected',space:{id:'fixture-space',title:'مشاريع 6 أكتوبر'},tasks:[{title:'مراجعة العرض',due_date:'بكرة'}],todoCount:1,files:[{title:'موجز',summary:'ملخص محفوظ'}]};
+  const read=t.mock.method(globalThis,'fetch',async()=>Response.json({...inspected,files:[{...inspected.files[0],path:'private.pdf',id:'hidden'}]}));
+  const changed=[];
+  const env=await connected(t,undefined,{spaceTasksEnabled:true,onSpaceTaskChange:id=>changed.push(id)});
+  for (const name of ['inspect_space','manage_space_task']) {
+    beginSpeech(env);
+    env.content({inputTranscription:{text:'احكيلي عن مشروع ٦ أكتوبر.'}});
+    callTools(env.socket,{id:name,name,args:{...(name==='manage_space_task'?{action:'inspect_space'}:{}),project_name:'مشاريع 6 أكتوبر'}});
+    await advance();
+    assert.deepEqual(env.socket.sent.at(-1),{toolResponse:{functionResponses:[{id:name,name,response:inspected}]}});
+    env.content({turnComplete:true});
+  }
+  assert.deepEqual(read.mock.calls.map(({arguments:[,init]})=>JSON.parse(init.body)),Array(2).fill({action:'inspect_space',spaceName:'مشروع ٦ أكتوبر'}));
+  assert.ok(read.mock.calls.every(({arguments:[,init]})=>!new Headers(init.headers).has('idempotency-key')));
+  assert.deepEqual(changed,[]);
+});
+
+test('10C regression: conversational completion uses only the spoken title and the last validated project as a hint', async t => {
+  const space={id:'329c9635-443b-444f-94e9-8037ee16cdd3',title:'مشاريع 6 أكتوبر'};
+  const listed={status:'listed',space,tasks:[{title:'مراجعة العرض',due_date:null}],todoCount:1};
+  const completed={status:'completed',space,task:{id:'resolved-task',title:'مراجعة العرض'}};
+  const ambiguous={status:'task_ambiguous',spaces:[space,{id:'another-space',title:'مشروع القاهرة'}]};
+  const request=t.mock.method(globalThis,'fetch',async(_url,init)=>{
+    const args=JSON.parse(init.body);
+    return Response.json(args.action==='list_tasks'?listed:args.contextSpaceId?completed:ambiguous);
+  });
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  const complete={id:'complete-in-context',name:'manage_space_task',args:{action:'complete_task',task_title:'مراجعة العرض',
+    task_id:'26d07f2d-41da-4d30-a53a-c5caedbe5291',project_name:'Invented elsewhere',context_space_id:'22b78b00-962f-442e-9a82-ebda34c82b3a'}};
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'علمي على مراجعة العرض إنها خلصت.'}});
+  callTools(env.socket,{...complete,id:'no-validated-scope'});
+  await advance();
+  assert.equal(request.mock.callCount(),1);
+  assert.deepEqual(JSON.parse(request.mock.calls[0].arguments[1].body),{action:'complete_task',title:'مراجعة العرض'});
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('no-validated-scope',{error:'task_ambiguous',spaces:ambiguous.spaces.map(row=>row.title)}));
+  env.content({turnComplete:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'إيه المهام في مشروع ٦ أكتوبر؟'}});
+  callTools(env.socket,{id:'resolve-scope',name:'manage_space_task',args:{action:'list_tasks',project_name:'مشاريع 6 أكتوبر'}});
+  await advance();
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('resolve-scope',listed));
+  env.content({turnComplete:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'علمي على مراجعة العرض إنها خلصت.'}});
+  callTools(env.socket,complete);
+  await advance();
+  assert.equal(request.mock.callCount(),3);
+  assert.deepEqual(JSON.parse(request.mock.calls[2].arguments[1].body),{action:'complete_task',title:'مراجعة العرض',contextSpaceId:space.id});
+  assert.deepEqual(env.socket.sent.at(-1),taskReply(complete.id,completed));
+});
+
+test('a private project result cannot seed public search in this or a later turn', async t => {
+  const paths=[];
+  const inspected={status:'inspected',space:{id:'fixture-space',title:'Clinics'},tasks:[],todoCount:0,
+    files:[{title:'Brief',summary:'confidential launch River Bed'}]};
+  t.mock.method(globalThis,'fetch',async(path,init)=>{
+    paths.push([path, JSON.parse(init.body)]);
+    return Response.json(path==='/api/spaces/live-action'?inspected:{answer:'Weather',items:[]});
+  });
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  callTools(env.socket,webSearch('snapshot-before-receipt','confidential launch River Bed'));
+  await advance();
+  assert.deepEqual(paths,[]);
+  assert.deepEqual(env.socket.sent.at(-1),failureResponse('snapshot-before-receipt'));
+  env.content({turnComplete:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'Tell me about project Clinics.'}});
+  callTools(env.socket,{id:'private-brief',name:'inspect_space',args:{spaceName:'Clinics'}});
+  await advance();
+  callTools(env.socket,webSearch('same-turn-leak','confidential launch River Bed'));
+  assert.deepEqual(env.socket.sent.at(-1),failureResponse('same-turn-leak'));
+  env.content({turnComplete:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'Search for weather in Cairo.'}});
+  callTools(env.socket,webSearch('next-turn-leak','confidential launch River Bed'),webSearch('spoken-public','weather in Cairo'));
+  await advance();
+  assert.deepEqual(paths,[['/api/spaces/live-action',{action:'inspect_space',spaceName:'project Clinics'}],
+    ['/api/search/live',{query:'weather in Cairo',language:'en'}]]);
+  env.content({interimInputTranscription:{text:'Stop, not that'}});
+  callTools(env.socket,webSearch('stale-query','weather in Cairo'));
+  await advance();
+  assert.equal(paths.length,2);
+  assert.deepEqual(env.socket.sent.at(-1),failureResponse('stale-query'));
+});
+
+test('completion does not treat a quoted command or a spoken project route inside a model title as authorization', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json(taskReceipt));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  for (const [id,spoken,title] of [
+    ['quoted-completion','“Complete the task call Ahmed.”','call Ahmed'],
+    ['hidden-route','Complete the task call Ahmed in project Clinics.','call Ahmed in project Clinics'],
+  ]) {
+    beginSpeech(env);
+    env.content({inputTranscription:{text:spoken}});
+    callTools(env.socket,{id,name:'manage_space_task',args:{action:'complete_task',title}});
+    assert.deepEqual(env.socket.sent.at(-1),taskReply(id,{error:'task_not_authorized'}));
+    env.content({turnComplete:true});
+  }
+  assert.equal(write.mock.callCount(),0);
+});
+
+test('a polite completion with a trailing done phrase uses the spoken project instead of global lookup', async t => {
+  const response={...taskReceipt,status:'completed'};
+  const request=t.mock.method(globalThis,'fetch',async()=>Response.json(response));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'ممكن تعلمي على أكلم دكتور أحمد في مشروع العيادات إنها خلصت؟'}});
+  callTools(env.socket,{id:'courteous',name:'manage_space_task',args:{action:'complete_task',spaceName:'العيادات',title:'أكلم دكتور أحمد'}});
+  await advance();
+  assert.deepEqual(request.mock.calls.map(({arguments:[,init]})=>JSON.parse(init.body)),[
+    {action:'complete_task',spaceName:'مشروع العيادات',title:'أكلم دكتور أحمد'},
+  ]);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('courteous',response));
+});
+
+test('an ID-only model completion is not a spoken task title', async t => {
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json(taskReceipt));
+  const env=await connected(t,undefined,{spaceTasksEnabled:true});
+  beginSpeech(env);
+  env.content({inputTranscription:{text:'Complete the task call Ahmed in project Clinics.'}});
+  callTools(env.socket,{id:'id-only',name:'manage_space_task',args:{action:'complete_task',spaceName:'Clinics',taskId:'22b78b00-962f-442e-9a82-ebda34c82b3a'}});
+  await advance();
+  assert.equal(write.mock.callCount(),0);
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('id-only',{error:'task_not_authorized'}));
+});
+
 test('a direct Egyptian Arabic voice command bridges only validated arguments and replies with a canonical receipt', async t => {
-  const write=t.mock.method(globalThis,'fetch',async()=>Response.json({...taskReceipt,internal:'never relay'}));
+  const write=t.mock.method(globalThis,'fetch',async()=>Response.json({...taskReceipt,ok:true,alreadyExists:true,internal:'never relay'}));
   const env=await connected(t,undefined,{searchEnabled:false,spaceTasksEnabled:true});
   beginSpeech(env);
   callTools(env.socket,taskTool('task-create'));
@@ -140,7 +319,7 @@ test('a direct Egyptian Arabic voice command bridges only validated arguments an
   assert.equal(init.credentials,'same-origin');
   assert.match(new Headers(init.headers).get('idempotency-key'),/^[\da-f-]{36}$/i);
   assert.deepEqual(JSON.parse(init.body),{...taskTool('unused').args,spaceName:'مشروع العيادات'});
-  assert.deepEqual(env.socket.sent.at(-1),taskReply('task-create',taskReceipt));
+  assert.deepEqual(env.socket.sent.at(-1),taskReply('task-create',{...taskReceipt,alreadyExists:true}));
 });
 
 test('a documented final transcript before the tool call authorizes one write using the spoken project, not a model-selected alias', async t => {
@@ -237,7 +416,7 @@ test('unrelated speech, web chaining, prior turns and invented arguments never a
   env.content({outputTranscription:{text:spokenTask}});
   callTools(env.socket,taskTool('prior'));
   await advance();
-  assert.deepEqual(write.mock.calls.map(call=>call.arguments[0]),['/api/search/live']);
+  assert.equal(write.mock.callCount(),0);
 });
 
 test('only one action per utterance; cancellation, timeout and close abort and fence late receipts', async t => {

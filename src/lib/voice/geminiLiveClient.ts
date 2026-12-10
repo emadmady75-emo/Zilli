@@ -1,7 +1,9 @@
 import { createLiveCapture, createLivePlayback } from './gemini-live-audio.ts';
 import { createLivePcmResampler, decodeLivePcm, LIVE_INPUT_MIME, livePcmBase64 } from './gemini-live-pcm.ts';
 import { isPrivateSpeech } from './client-api.ts';
-import { authorizeLiveSpaceTask, liveSpaceTaskResult, parseLiveSpaceTask, SPACE_TASK_TOOL, TASK_NOT_AUTHORIZED, TASK_OUTCOME_UNKNOWN, type TaskResult } from './live-space-task.ts';
+import { parseSpaceId } from '../spaces/contracts.ts';
+import { spaceTextKey } from '../spaces/name.ts';
+import { authorizeLiveSpaceTask, INSPECT_SPACE_TOOL, liveSpaceTaskResult, parseLiveSpaceTask, SPACE_TASK_TOOL, TASK_NOT_AUTHORIZED, TASK_OUTCOME_UNKNOWN, type AuthorizedLiveSpaceTask, type LiveToolDiagnostic, type SpaceTaskTool, type TaskResult } from './live-space-task.ts';
 
 const ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 const SETUP_TIMEOUT_MS = 5_000;
@@ -14,10 +16,12 @@ const TASK_TRANSCRIPT_TIMEOUT_MS = 800;
 const TASK_REQUEST_TIMEOUT_MS = 6_000;
 const MAX_TASK_RESPONSE_BYTES = 12 * 1024;
 const MAX_TASK_LIST_RESPONSE_BYTES = 20 * 1024; // Ten titles up to 400 Unicode code points, plus the receipt envelope.
+const MAX_TASK_BRIEF_RESPONSE_BYTES = 64 * 1024;
 const MAX_PENDING_SEARCHES = 2;
 const MAX_TOOLS_PER_FRAME = 8;
 const RECENT_TOOL_IDS = 64;
 const SEARCH_UNAVAILABLE = { error: 'search_unavailable' };
+const publicSearchPrefix=/^(?:(?:please[ ,]+)?(?:search (?:the web )?for|look up|find online)|(?:ممكن[ ،]+)?(?:[اأ]بحثي? عن|دور(?:ي)? عل[ىي]))\s+(.+)$/iu;
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -72,14 +76,15 @@ async function fetchWebSearch(query: string, signal: AbortSignal) {
 }
 
 type SpaceTaskArgs = NonNullable<ReturnType<typeof parseLiveSpaceTask>>;
-async function fetchSpaceTask(args: SpaceTaskArgs, signal: AbortSignal) {
-  const write = args.action !== 'list_tasks';
+async function fetchSpaceTask(args: AuthorizedLiveSpaceTask, signal: AbortSignal) {
+  const write = args.action === 'create_task' || args.action === 'complete_task';
   const response = await fetch('/api/spaces/live-action', {
     method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
     headers: { 'Content-Type': 'application/json', ...(write ? { 'Idempotency-Key': crypto.randomUUID() } : {}) },
     body: JSON.stringify(args),
   });
-  return liveSpaceTaskResult(await readToolResponse(response, signal, write ? MAX_TASK_RESPONSE_BYTES : MAX_TASK_LIST_RESPONSE_BYTES), response.ok, args.action);
+  const limit = write ? MAX_TASK_RESPONSE_BYTES : args.action === 'list_tasks' && args.spaceName ? MAX_TASK_LIST_RESPONSE_BYTES : MAX_TASK_BRIEF_RESPONSE_BYTES;
+  return liveSpaceTaskResult(await readToolResponse(response, signal, limit), response.ok, args.action);
 }
 
 export type GeminiLiveClientOptions = {
@@ -98,6 +103,7 @@ export type GeminiLiveClientOptions = {
   onSpeaking: (speaking: boolean) => void;
   onTurn: (userText: string, assistantText: string) => void;
   onSpaceTaskChange?: (spaceId: string) => void;
+  onToolDiagnostic?: (tool: LiveToolDiagnostic['tool'], outcome: LiveToolDiagnostic['outcome'], action?: LiveToolDiagnostic['action']) => void;
   onFailure: () => void;
 };
 
@@ -120,15 +126,15 @@ type ServerMessage = {
 };
 
 type PendingSearch = { abort: AbortController; timer: ReturnType<typeof setTimeout> };
-type PendingTask = { id: string; args: SpaceTaskArgs; turn: Turn; abort?: AbortController; timer?: ReturnType<typeof setTimeout> };
+type PendingTask = { id: string; name: SpaceTaskTool; args: SpaceTaskArgs; turn: Turn; namedScope?: boolean; abort?: AbortController; timer?: ReturnType<typeof setTimeout> };
 
 type Turn = {
   input: string; output: string; audio: number;
   responding: boolean; dropped: boolean; complete: boolean;
-  taskInput: string; taskInputFinished: boolean; micSent: boolean; taskBlocked: boolean;
+  taskInput: string; taskInputFinished: boolean; taskInputStale: boolean; micSent: boolean; taskBlocked: boolean; privateReceipt: boolean;
 };
 const newTurn = (): Turn => ({ input: '', output: '', audio: 0, responding: false, dropped: false, complete: false,
-  taskInput: '', taskInputFinished: false, micSent: false, taskBlocked: false });
+  taskInput: '', taskInputFinished: false, taskInputStale: false, micSent: false, taskBlocked: false, privateReceipt: false });
 
 export class GeminiLiveClient {
   private readonly options: Omit<GeminiLiveClientOptions, 'token'>;
@@ -150,6 +156,8 @@ export class GeminiLiveClient {
   private readonly pendingTurns = new Set<Turn>();
   private readonly pendingSearches = new Map<string, PendingSearch>();
   private pendingTask?: PendingTask;
+  private contextSpaceId?: string;
+  private hasPrivateReceipt = false;
   private lateTaskInput = false;
   private readonly recentToolIds = new Set<string>();
   private awaitingInput?: { turn: Turn; timer: ReturnType<typeof setTimeout> };
@@ -258,8 +266,8 @@ export class GeminiLiveClient {
       const calls = message.toolCall?.functionCalls, cancellations = message.toolCallCancellation?.ids;
       if (Array.isArray(cancellations)) {
         const pending = this.pendingTask;
-        if (pending && cancellations.includes(pending.id)) this.cancelTask();
-        for (const id of this.pendingSearches.keys()) if (cancellations.includes(id)) this.cancelSearch(id);
+        if (pending && cancellations.includes(pending.id)) this.cancelTask(true);
+        for (const id of this.pendingSearches.keys()) if (cancellations.includes(id)) this.cancelSearch(id, true);
       }
       if (Array.isArray(calls) && calls.length > MAX_TOOLS_PER_FRAME) { this.fail(); return; }
       const grounded = message.serverContent?.groundingMetadata != null;
@@ -285,74 +293,103 @@ export class GeminiLiveClient {
       if (this.recentToolIds.size > RECENT_TOOL_IDS) this.recentToolIds.delete(this.recentToolIds.values().next().value!);
       if (Array.isArray(cancellations) && cancellations.includes(id)) continue;
 
-      if (name === SPACE_TASK_TOOL) {
-        if (this.options.spaceTasksEnabled === true) this.queueTask(id, currentTurn ? parseLiveSpaceTask(call?.args) : null);
+      if (name === SPACE_TASK_TOOL || name === INSPECT_SPACE_TOOL) {
+        if (this.options.spaceTasksEnabled === true) this.queueTask(id, name, currentTurn ? parseLiveSpaceTask(call?.args, name) : null);
         continue;
       }
 
       const input = record(call?.args)?.query;
-      const query = typeof input === 'string' && input.length <= 1000 ? input.trim() : '';
+      const proposed = typeof input === 'string' && input.length <= 1000 ? input.trim() : '';
+      // A task-enabled token may include a private snapshot before any tool receipt arrives.
+      const query = this.options.spaceTasksEnabled || this.hasPrivateReceipt ? this.spokenSearch(proposed, currentTurn) : proposed;
       if (name !== 'web_search' || this.options.searchEnabled !== true || this.pendingSearches.size >= MAX_PENDING_SEARCHES || !query ||
           [...query].length > 500 || /[\u0000-\u001f\u007f]/.test(query) || isPrivateSpeech(query)) {
+        if (name === 'web_search') this.diagnose(name, 'blocked');
         this.sendToolResponse(id, name, SEARCH_UNAVAILABLE);
         continue;
       }
       const abort = new AbortController();
-      const finish = (response: object) => {
+      const finish = (response: Awaited<ReturnType<typeof fetchWebSearch>>, timeout = false) => {
         if (this.pendingSearches.get(id)?.abort !== abort) return; // Canceled, completed, or replaced.
         this.cancelSearch(id);
+        this.diagnose(name, timeout ? 'timeout' : 'error' in response ? 'search_unavailable' : 'ok');
         this.sendToolResponse(id, name, response);
       };
-      const timer = setTimeout(() => finish(SEARCH_UNAVAILABLE), SEARCH_TIMEOUT_MS);
+      const timer = setTimeout(() => finish(SEARCH_UNAVAILABLE, true), SEARCH_TIMEOUT_MS);
       this.pendingSearches.set(id, { abort, timer });
+      this.diagnose(name, 'pending');
       void fetchWebSearch(query, abort.signal).then(finish, () => finish(SEARCH_UNAVAILABLE));
     }
   }
 
-  private queueTask(id: string, args: SpaceTaskArgs | null) {
+  private spokenSearch(proposed: string, currentTurn: boolean) {
+    // Space results are private context. Once present, do not let the model construct a public
+    // query from them; accept only the actual phrase in a fresh, explicit spoken search request.
+    const turn = this.turn;
+    if (!currentTurn || turn.privateReceipt || turn.dropped || !turn.micSent || !turn.taskInputFinished || turn.taskInputStale ||
+        /[\p{Cc}\p{Cf}<>]/u.test(turn.taskInput)) return '';
+    const spoken = publicSearchPrefix.exec(turn.taskInput.trim())?.[1].replace(/[.!?؟。]+$/u, '').trim();
+    return spoken && spaceTextKey(spoken) === spaceTextKey(proposed) ? spoken : '';
+  }
+
+  private queueTask(id: string, name: SpaceTaskTool, args: SpaceTaskArgs | null) {
     const turn = this.turn;
     if (!args || this.pendingTask || !turn.micSent || turn.taskBlocked || turn.dropped || turn.responding) {
-      this.sendToolResponse(id, SPACE_TASK_TOOL, TASK_NOT_AUTHORIZED);
+      this.diagnose(name, TASK_NOT_AUTHORIZED.error, args?.action);
+      this.sendToolResponse(id, name, TASK_NOT_AUTHORIZED);
       return;
     }
     // Consume this utterance even if later canceled or the transcript does not authorize the call.
     turn.taskBlocked = true;
-    const pending: PendingTask = { id, args, turn };
+    const pending: PendingTask = { id, name, args, turn };
     this.pendingTask = pending;
     pending.timer = setTimeout(() => this.finishTask(pending, TASK_NOT_AUTHORIZED), TASK_TRANSCRIPT_TIMEOUT_MS);
+    this.diagnose(name, 'pending', args.action);
   }
 
   private advanceTask() {
     const task = this.pendingTask;
     if (!task || task.abort || !task.turn.taskInputFinished) return;
     const authorized = task.turn === this.turn && !task.turn.dropped && !task.turn.responding
-      ? authorizeLiveSpaceTask(task.turn.taskInput, task.args) : null;
+      ? authorizeLiveSpaceTask(task.turn.taskInput, task.args, this.contextSpaceId) : null;
     if (!authorized) {
       this.finishTask(task, TASK_NOT_AUTHORIZED);
       return;
     }
     clearTimeout(task.timer);
+    // If a newly named project cannot be resolved, do not quietly route a follow-up to the old one.
+    task.namedScope = !!authorized.spaceName;
+    if (task.namedScope) this.contextSpaceId = undefined;
     task.abort = new AbortController();
-    task.timer = setTimeout(() => this.finishTask(task, TASK_OUTCOME_UNKNOWN), TASK_REQUEST_TIMEOUT_MS);
+    task.timer = setTimeout(() => this.finishTask(task, TASK_OUTCOME_UNKNOWN, true), TASK_REQUEST_TIMEOUT_MS);
     void fetchSpaceTask(authorized, task.abort.signal).then(
       response => this.finishTask(task, response), () => this.finishTask(task, TASK_OUTCOME_UNKNOWN),
     );
   }
 
-  private finishTask(task: PendingTask, response: TaskResult) {
+  private finishTask(task: PendingTask, response: TaskResult, timeout = false) {
     if (this.pendingTask !== task) return;
     this.cancelTask();
+    if ('status' in response || response.spaces?.length) {
+      this.hasPrivateReceipt = true;
+      task.turn.privateReceipt = true;
+    }
+    if ('space' in response && (task.namedScope || response.status === 'completed')) {
+      this.contextSpaceId = parseSpaceId(response.space.id) ?? undefined;
+    }
     if ('status' in response && (response.status === 'created' || response.status === 'completed')) {
       try { this.options.onSpaceTaskChange?.(response.space.id); } catch { /* UI callbacks cannot suppress the receipt. */ }
     }
-    this.sendToolResponse(task.id, SPACE_TASK_TOOL, response);
+    this.diagnose(task.name, timeout ? 'timeout' : 'status' in response ? response.status : response.error, task.args.action);
+    this.sendToolResponse(task.id, task.name, response);
   }
 
-  private cancelTask() {
+  private cancelTask(notify = false) {
     const task = this.pendingTask;
     this.pendingTask = undefined;
     clearTimeout(task?.timer);
     task?.abort?.abort();
+    if (notify && task) this.diagnose(task.name, 'cancelled', task.args.action);
   }
 
   private blockTask() {
@@ -365,12 +402,21 @@ export class GeminiLiveClient {
     if (this.state === 'ready') this.send({ toolResponse: { functionResponses: [{ id, name, response }] } });
   }
 
-  private cancelSearch(id: string) {
+  private diagnose(tool: LiveToolDiagnostic['tool'], outcome: LiveToolDiagnostic['outcome'], action?: LiveToolDiagnostic['action']) {
+    if (this.state !== 'ready') return;
+    try {
+      if (action) this.options.onToolDiagnostic?.(tool, outcome, action);
+      else this.options.onToolDiagnostic?.(tool, outcome);
+    } catch { /* Diagnostics cannot affect the call. */ }
+  }
+
+  private cancelSearch(id: string, notify = false) {
     const pending = this.pendingSearches.get(id);
     if (!pending) return;
     this.pendingSearches.delete(id);
     clearTimeout(pending.timer);
     pending.abort.abort();
+    if (notify) this.diagnose('web_search', 'cancelled');
   }
 
   private receiveContent(content: ServerContent) {
@@ -381,7 +427,10 @@ export class GeminiLiveClient {
     const interim = content.interimInputTranscription?.text;
     if (typeof interim === 'string' && interim) {
       this.expireLateInput(); // A new utterance is visibly underway.
-      if (turn.taskInputFinished || this.pendingTask) this.blockTask(); // Never authorize across a possible barge-in.
+      if (turn.taskInputFinished || this.pendingTask) {
+        turn.taskInputStale = true;
+        this.blockTask(); // Never authorize across a possible barge-in.
+      }
       if (typeof input !== 'string' || !input) {
         this.options.onInput(interim.startsWith(turn.input) ? interim : turn.input + interim);
       }
@@ -390,6 +439,7 @@ export class GeminiLiveClient {
     const recipient = this.awaitingInput?.turn ?? turn;
     if ((this.lateTaskInput || recipient !== turn) && (typeof input === 'string' && !!input || finalInput)) {
       if (finalInput) { this.lateTaskInput = false; turn.taskInputFinished = true; }
+      turn.taskInputStale = true;
       this.blockTask(); // Timing/offsets do not identify the utterance; never borrow a late transcript for a new tool.
     }
     if (typeof input === 'string' && input) {
@@ -399,6 +449,7 @@ export class GeminiLiveClient {
         if (turn.taskInput.length + input.length <= 1600) turn.taskInput += input;
         else turn.taskInput = ' '.repeat(1601); // Fail closed rather than authorize a truncated transcript.
       } else if (recipient === turn && turn.taskInputFinished) {
+        turn.taskInputStale = true;
         this.blockTask();
       }
       this.options.onInput(recipient.input);
@@ -431,7 +482,7 @@ export class GeminiLiveClient {
     }
     if (!content.turnComplete || this.state !== 'ready' || (!turn.dropped && content.interactionStatus === 'IN_PROGRESS')) return;
     if (turn.micSent && !turn.taskInputFinished) this.lateTaskInput = true;
-    this.cancelTask();
+    this.cancelTask(true);
     this.turn = newTurn();
     if (turn.dropped) {
       // Keep any user speech transcribed after the interruption, but never
@@ -470,7 +521,8 @@ export class GeminiLiveClient {
 
   private flushInterrupted(server: boolean) {
     this.turn.taskBlocked = true;
-    this.cancelTask();
+    this.turn.taskInputStale = true;
+    this.cancelTask(true);
     if (!this.turn.dropped && (server || this.turn.responding)) {
       this.turn.dropped = true;
       this.turn.input = '';
@@ -494,6 +546,7 @@ export class GeminiLiveClient {
     this.resampler.reset();
     this.abort.abort();
     this.cancelTask();
+    this.contextSpaceId = undefined;
     for (const id of this.pendingSearches.keys()) this.cancelSearch(id);
     this.recentToolIds.clear();
     clearTimeout(this.setupTimer);

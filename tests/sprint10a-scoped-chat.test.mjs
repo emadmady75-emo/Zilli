@@ -10,23 +10,23 @@ const messageId='79367edf-4ad3-4395-b83e-cb92de9734fe';
 
 test('POST /api/chat chooses an owner-bound Space lease and sends only that timeline and shared identity to the model',async t=>{
   const calls=[],prompts=[],writes=[];
-  let active=null,current,tool;
+  let active=null,current,tool,duplicate=false;
   const profile={nickname:'Test owner',preferred_language:'en',user_gender:'male',onboarding_completed:true};
   const previous=[{id:'space-history',role:'assistant',content:'FROST project context',space_id:space},{id:'other-history',role:'assistant',content:'OTHER PROJECT EXCLUDED',space_id:other},{id:'main-history',role:'assistant',content:'MAIN ROOM EXCLUDED',space_id:null}];
   const db={
     auth:{getClaims:async()=>({data:{claims:{sub:uid}}})},
     from(table){
       const where={};
-      return {select(){return this;},eq(key,value){where[key]=value;return this;},is(key,value){where[key]=value;return this;},order(){return this;},
+      return {select(){return this;},eq(key,value){where[key]=value;return this;},is(key,value){where[key]=value;return this;},order(){return this;},in(key,value){where[key]=value;return this;},abortSignal(){return this;},
         async maybeSingle(){
           if(table==='companion_settings')return {data:{companion_name:'Nour',companion_gender:'female',personality_tuner:{mood:52,honesty:62,replyLength:44},surprise_voice_notes:false}};
           assert.deepEqual({owner:where.user_id,archived:where.is_archived},{owner:uid,archived:false});
           return {data:where.id===space?{title:'Frost plan',goal:'Decide an MVP'}:null};
         },
-        async limit(){assert.equal(where.user_id,uid);assert.ok(Object.hasOwn(where,'space_id'));if(table==='space_tasks')return {data:[{id:'open',title:'BOARD TODO',due_date:null,status:'todo'}]};assert.equal(table,'messages');return {data:[current,...previous].filter(row=>row.space_id===where.space_id)};},
+        limit(){assert.equal(where.user_id,uid);assert.ok(Object.hasOwn(where,'space_id'));if(table==='space_tasks')return {data:[{id:other,space_id:space,title:'BOARD TODO',due_date:null,status:'todo'}],abortSignal(){return this;}};assert.equal(table,'messages');return {data:[current,...previous].filter(row=>row.space_id===where.space_id)};},
       };
     },
-    async rpc(name,args){
+    rpc(name,args){
       calls.push({name,args});
       if(name==='begin_scoped_chat'||name==='begin_chat_reply'){
         active=args.p_space_id??null;
@@ -35,7 +35,8 @@ test('POST /api/chat chooses an owner-bound Space lease and sends only that time
       }
       if(name==='get_hot_memory')return {data:{revision:'r1',bio_summary:'SHARED IDENTITY',open_loops:[{topic:'GLOBAL LOOP EXCLUDED'}]}};
       if(name==='list_visual_memories')return {data:[]};
-      if(name==='list_spaces')return {data:[{id:space,title:'Frost plan',user_id:uid,is_archived:false}]};
+      if(name==='list_spaces')return {data:[{id:space,title:'Frost plan',user_id:uid,is_archived:false}],abortSignal(){return this;}};
+      if(name==='list_space_visual_memories')return {data:[{title:'Pinned forecast',summary:'Expected milestones',created_at:'2026-01-01'}],abortSignal(){return this;}};
       if(name==='finish_chat')return {data:{id:'reply',content:args.p_content,role:'assistant',space_id:active}};
       assert.fail(`unexpected RPC ${name}`);
     },
@@ -46,7 +47,7 @@ test('POST /api/chat chooses an owner-bound Space lease and sends only that time
   const env=Object.getOwnPropertyDescriptor(process,'env');
   Object.defineProperty(process,'env',{...env,value:{MARED_APP_URL:origin,GEMINI_API_KEY:'synthetic',SERPER_API_KEY:'synthetic',MEMORY_AI_PROVIDER:'off'}});
   t.after(()=>Object.defineProperty(process,'env',env));
-  globalThis[bridge].run=(...args)=>{writes.push(args.slice(1));return {status:'created',space:{id:space,title:'Frost plan'},task:{id:other,title:'review the numbers'}};};
+  globalThis[bridge].run=(...args)=>{writes.push(args.slice(1));return {status:'created',alreadyExists:duplicate,space:{id:space,title:'Frost plan'},task:{id:other,title:'review the numbers'}};};
   const mocks={'next/server':'export const after=()=>{};', '@/lib/supabase/server':`export const createSupabase=async()=>globalThis.${bridge}.db;`, '@/lib/session':`export const loadProfile=async()=>({data:globalThis.${bridge}.profile});`,'@/lib/spaces/tasks':`export const executeSpaceAction=(...args)=>globalThis.${bridge}.run(...args); export const spaceActionOptionsForChat=id=>({requestId:id,sourceMessageId:id});`};
   const hooks=registerHooks({resolve(specifier,context,next){
     if(Object.hasOwn(mocks,specifier))return {url:'data:text/javascript,'+encodeURIComponent(mocks[specifier]),shortCircuit:true};
@@ -76,14 +77,16 @@ test('POST /api/chat chooses an owner-bound Space lease and sends only that time
   assert.match(scopedPrompt,/Frost plan/);
   assert.match(scopedPrompt,/FROST project context/);
   assert.match(scopedPrompt,/SHARED IDENTITY/);
-  assert.match(scopedPrompt,/web_search/);
+  assert.equal(prompts[0].tools,undefined,'a private board prompt does not attach automatic public search');
   assert.doesNotMatch(scopedPrompt,/MAIN ROOM EXCLUDED|OTHER PROJECT EXCLUDED|GLOBAL LOOP EXCLUDED/);
   const main=await send('main');
   assert.equal(main.status,200);
   assert.match(await main.text(),/event: done/);
   assert.match(JSON.stringify(prompts[1]),/MAIN ROOM EXCLUDED/);
   assert.doesNotMatch(JSON.stringify(prompts[1]),/FROST project context|OTHER PROJECT EXCLUDED|active_space/);
-  assert.match(JSON.stringify(prompts[1]),/user_spaces/);
+  assert.match(JSON.stringify(prompts[1]),/workspace_snapshot.*BOARD TODO.*Pinned forecast/);
+  assert.equal(prompts[1].tools,undefined,'a snapshot must not share an automatic public search round');
+  assert.doesNotMatch(scopedPrompt,/workspace_snapshot/);
   assert.match(scopedPrompt,/BOARD TODO/);
   tool={title:'review the numbers'};
   const frames=await (await send(space,true,'Add a task: review the numbers')).text();
@@ -99,4 +102,15 @@ test('POST /api/chat chooses an owner-bound Space lease and sends only that time
   tool={title:'Check the weather in Cairo'};
   await (await send(space,false,'Add a task: Check the weather in Cairo')).text();
   assert.equal(writes.at(-1)[2].title,'Check the weather in Cairo');
+  duplicate=true;
+  tool={title:'review the numbers'};
+  const repeated=await (await send(space,false,'Add a task: review the numbers')).text();
+  assert.match(repeated,/event: done/);
+  assert.doesNotMatch(repeated,/event: space_action/);
+  assert.match(JSON.stringify(prompts.at(-1).contents),/"alreadyExists":true/);
+  const workspaceRead=await send('main',false,'Show me the latest project tasks and prices on the board');
+  assert.match(await workspaceRead.text(),/event: done/);
+  const call=prompts.at(-1);
+  assert.match(call.systemInstruction.parts[0].text,/<workspace_snapshot>/);
+  assert.equal(call.tools,undefined,'a clearly private board read must not become a public search round');
 });

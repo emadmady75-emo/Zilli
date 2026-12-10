@@ -83,6 +83,12 @@ export function SpaceBoard({language,open,board,files}:{language:Language;open:b
   const text=boardCopy[language], heading=useId();
   const [title,setTitle]=useState(''), [due,setDue]=useState('');
   const titleInput=useRef<HTMLInputElement>(null);
+  const previousOpen=useRef(open), changeFilesView=files.changeView;
+  useLayoutEffect(()=>{
+    if(previousOpen.current===open)return;
+    previousOpen.current=open;
+    changeFilesView();
+  },[open,changeFilesView]);
   const {page,load,pending,failed,refresh,change}=board;
   return <section id="space-project-board" hidden={!open} className="space-board" aria-labelledby={heading} tabIndex={0}>
     <h2 id={heading}><ClipboardList size={19} aria-hidden="true"/>{text.board}</h2>

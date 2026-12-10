@@ -1,6 +1,6 @@
 # Zilli — سجلّ ميزات المنتج | Product Feature Changelog
 
-**Sprint 1–10C · سجلّ حيّ / Living changelog**
+**Sprint 1–10D · سجلّ حيّ / Living changelog**
 
 Zilli مساحة للدردشة والمكالمات بالعربي المصري: تفتكر اللي يهمّك، وتديك تحكّم في اللي بتفتكره وفي طريقة الكلام معاك.
 
@@ -56,6 +56,7 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 - **Sprint 10B — لوحة المشروع وأوامر المهام.** أضف مهمة بموعد اختياري، وعلّمها كمكتملة أو احذفها من داخل المساحة. الشات والفويس نوت يقدروا يضيفوا مهمة أو يكملوها بأمر صريح؛ تأكيد التنفيذ يظهر بعد الحفظ. مكالمات Gemini Live المُهيّأة تستخدم نفس الخدمة للمشروع المذكور في الكلام، مع استمرار المكالمة لو النموذج رفض الأدوات. **EN:** Persistent project checklist, text and voice-note actions with storage-backed receipts, and optional Gemini Live task routing with tool-free call fallback.
 - **حدّ ملفات المشروع / Project file limitation:** يستخدم هذا التسليم `019` كما هو، بلا ترحيل جديد. دوال الذاكرة البصرية الحالية لا تقرأ أو تثبّت ملفات داخل المساحات؛ اللوحة تعرض أن القسم غير متاح بدل خلطه بذاكرة الغرفة الرئيسية. **EN:** The existing private visual-memory RPCs are Main Room only; scoped pinning, previews and unpinning are not enabled by this release.
 - **Sprint 10C — مهام المكالمة وملفات المشروع.** اطلب من ظلّك يقرأ المهام المفتوحة، أو يضيف أو يكمّل مهمة في مساحة بالاسم. أسماء زي «مشروع ٦ أكتوبر» و«مشاريع 6 أكتوبر» بتتطابق، ولو الاسم محتمل أكتر من مساحة يطلب توضيح. ملفات المشروع لها دوال منفصلة محدودة بالمالك؛ فك التثبيت يشيل البطاقة من اللوحة من غير حذف المرفق الأصلي أو نقله للغرفة الرئيسية. **EN:** Live task listing and writes use normalized owner-scoped workspace matching. Scoped file RPCs leave Main Room pins and original uploads alone. Production rollout requires the owner to apply `020` first.
+- **Sprint 10D — ظلّك وشريك الإنجاز.** يبدأ الشات في الغرفة الرئيسية والمكالمة بسياق مختصر عن المشاريع والمهام وملخصات الملفات. المكالمة تقرأ المهام أو تستعلم عن مشروع بعينه وتطلب توضيح لو فيه التباس، والتشخيص في الترجمة يعرض العملية ونتيجتها من غير عرض البيانات الخاصة. لو مزوّد تلخيص PDF اتعطّل مؤقتًا، التطبيق يعيد المحاولة ثم ممكن يثبّت الملف بالاسم فقط، مع توضيح إن المحتوى لم يتحلّل. **EN:** Bounded workspace snapshot, verified Live task operations and captions, focused persona changes, and transient PDF retry with a filename-only fallback. No new migration.
 
 - **بحلول Sprint 6 — واجهة قابلة للتثبيت.** واجهة عربي RTL أو إنجليزي، ومظهر فاتح أو داكن، ومشهد متحرك لظلّك مع خيار تقليل الحركة. تطبيق ويب قابل للتثبيت حسب دعم المتصفح؛ عامل الخدمة لا يخزّن الدردشة. أصول شعار Z وأيقونة التثبيت موجودة بالفعل في خط الأساس. [اختبارات الهوية](../tests/zilli-brand.test.mjs) · [اختبار المشهد](../tests/sprint6-stage-browser.mjs). **EN:** Bilingual RTL/LTR PWA, dark/light themes and an animated stage with reduced-motion controls; no service-worker chat caching.
 - **Sprint 8.6 · تحقّق محلي — واجهة محادثة مصمَّمة للموبايل.** صف علوي واحد لـ`Zilli` وزر المكالمة والمرآة والإعدادات، مع إخراج الأدوات الثانوية من الصف. مشهد الظل يبدأ كشريط مطوي؛ عند فتحه يظل ارتفاعه محدودًا. سجل الرسائل هو اللي بيتحرّك، ومحرّر الرسالة والمشبك والإرسال يفضلوا في الأسفل مع مراعاة الحافة الآمنة للشاشة. سطح المكتب يحتفظ بتقسيم يقارب الثلث للمشهد والثلثين للدردشة. **EN:** Single-row mobile header, default-collapsed stage, independently scrolling timeline and safe-area composer; desktop retains its split.
@@ -82,6 +83,7 @@ Zilli مساحة للدردشة والمكالمات بالعربي المصري
 | 10A | [ترحيل `019`](../supabase/migrations/019_spaces_and_tasks.sql) · [عزل المحادثة](../tests/sprint10a-scoped-chat.test.mjs) · [اختبار OAuth](../tests/google-oauth.test.mjs) · [اختبار المساحات في Chromium](../tests/sprint10a-spaces-browser.mjs) |
 | 10B | [اختبارات المهام وLive API](../tests/sprint10b-tasks.test.mjs) · [أدوات الشات](../tests/space-action-tools.test.mjs) · [Gemini Live](../tests/gemini-live-client.test.mjs) · [لوحة المشروع في Chromium](../tests/sprint10b-board-browser.mjs) · بلا ترحيل جديد للمهام |
 | 10C | [ترحيل `020`](../supabase/migrations/020_space_files_rpc.sql) · [حدود SQL](../tests/space-files-sql.test.mjs) · [API الملفات](../tests/sprint10c-files.test.mjs) · [Chromium](../tests/sprint10c-files-browser.mjs) · [عقد Gemini Live](../tests/gemini-live-client.test.mjs) |
+| 10D | [Workspace Snapshot](../tests/workspace-snapshot.test.mjs) · [أوامر المهام](../tests/sprint10d-task-actions.test.mjs) · [WebSocket وتشخيص الأدوات](../tests/gemini-live-client.test.mjs) · [إعادة محاولة PDF في Chromium](../tests/sprint10d-pdf-pin-browser.mjs) |
 
 ## حدود التحقق | Verification and release gates
 
